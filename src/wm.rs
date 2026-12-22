@@ -169,6 +169,35 @@ pub fn workarea() -> ToolResult {
     Ok(json!({ "x": a.x, "y": a.y, "width": a.width, "height": a.height }))
 }
 
+/// Poll until `count` windows match `pattern`; returns them with after-state.
+pub fn wait(pattern: &str, count: usize, timeout_ms: u64) -> ToolResult {
+    let conn = connect()?;
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(250));
+    loop {
+        let all = list_all(&conn)?;
+        let matched: Vec<&WinInfo> = all.iter().filter(|w| matches_pattern(w, pattern)).collect();
+        if matched.len() >= count {
+            return Ok(json!({
+                "matched": matched.len(),
+                "windows": matched.iter().take(LIST_CAP).map(|w| window_json(w)).collect::<Vec<_>>(),
+                "active_window": active_of(&all).map(window_json),
+            }));
+        }
+        if Instant::now() >= deadline {
+            return Err(ToolError::new(
+                "wait_timeout",
+                format!(
+                    "only {} of {} windows matching '{pattern}' after {timeout_ms} ms",
+                    matched.len(),
+                    count
+                ),
+            )
+            .with_hint("the app may still be starting; retry or check with bash ps"));
+        }
+        sleep(Duration::from_millis(150));
+    }
+}
+
 /// Pure: the four 2x2 quadrant rects (TL, TR, BL, BR).
 pub fn quadrants_2x2(a: WorkArea) -> [(i32, i32, i32, i32); 4] {
     fn split(n: i32) -> (i32, i32) {

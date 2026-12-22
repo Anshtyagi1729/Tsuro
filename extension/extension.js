@@ -3,6 +3,7 @@
 // Changes: new uuid + interface name, ListWindows adds frame + focused, adds Close.
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
+import Shell from 'gi://Shell';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const IFACE = `
@@ -72,6 +73,10 @@ const IFACE = `
     </method>
     <method name="GetWorkArea">
       <arg type="s" direction="out" name="workArea"/>
+    </method>
+    <method name="Shot">
+      <arg type="s" direction="in" name="path"/>
+      <arg type="b" direction="out" name="accepted"/>
     </method>
     <signal name="WorkspaceSwitched">
       <arg type="i" name="oldIndex"/>
@@ -298,5 +303,24 @@ export default class TsuroWm extends Extension {
             width: area.width,
             height: area.height,
         });
+    }
+
+    // Silent screenshot: calls Shell.Screenshot directly, so no flash and no
+    // shutter sound (those come from the shell's screenshot UI, which we skip).
+    // Writes tmp then renames so the caller never reads a partial PNG.
+    async _shotTo(tmpPath, finalPath) {
+        const stream = Gio.File.new_for_path(tmpPath)
+            .replace(null, false, Gio.FileCreateFlags.NONE, null);
+        const shooter = new Shell.Screenshot();
+        await shooter.screenshot(false, stream);
+        stream.close(null);
+        Gio.File.new_for_path(tmpPath).move(
+            Gio.File.new_for_path(finalPath),
+            Gio.FileCopyFlags.OVERWRITE, null, null);
+    }
+
+    Shot(path) {
+        this._shotTo(`${path}.tmp`, path).catch(e => logError(e, 'tsuro Shot failed'));
+        return true;
     }
 }

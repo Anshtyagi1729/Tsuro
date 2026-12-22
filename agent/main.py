@@ -4,6 +4,7 @@ One-shot:    uv run python agent/main.py "<task>"
 Interactive: uv run python agent/tui.py
 """
 
+import hashlib
 import json
 import os
 import sys
@@ -15,13 +16,22 @@ import llm
 import tools
 
 MAX_TURNS = 15
+MAX_SHOTS = 5  # per task; screenshots cost tokens and time
 WALL_CAP_S = 300.0
 
 SYSTEM = """You are tsuro, a desktop agent on Ubuntu GNOME (Wayland). You complete tasks by acting, not describing.
 
-Preference order: 1. bash (launch apps/URLs, files, gsettings, system CLIs) 2. windows (list/focus/move/tile) 3. ui (in-app controls) 4. see (screenshot + coordinate clicks — only when ui reports sparse:true or the task is inherently visual).
+Preference order: 1. bash (launch apps/URLs, files, gsettings, system CLIs) 2. windows (list/focus/move/tile/wait) 3. ui (semantic in-app controls, if offered) 4. see (screenshot + input). Only call tools that are offered.
 
-Rules: Use the cheapest tier that can finish the task; never screenshot when bash/windows/ui can do it. Only call tools that are actually available in this conversation. Know your limits: if a task needs interacting inside an app's UI (buttons, menus, canvases) and no ui or see tool is offered, say so and offer a shell equivalent instead — never dig through an app's settings schemas or D-Bus internals to fake it. Exploration budget: if two bash calls haven't produced a working path, stop and tell the user what's missing. After each action, read the returned after-state; if the goal is not met, re-plan — never repeat a failing action more than once. @eN refs (ui tool) are valid only for the latest tree; re-run tree after navigation or stale_ref errors. Combine independent launches into one bash call. Follow error hints or change strategy. Finish with a concise summary of what you did."""
+Rules:
+- Use the cheapest tier that can finish the task.
+- After launching a GUI app, wait for its window (windows wait or list) before screenshotting; otherwise you photograph the desktop and waste a turn.
+- Screenshots are expensive: at most one per action, never two in a row, and at most 5 per task. If a screenshot comes back unchanged, do not screenshot again.
+- click-xy takes x,y as pixel coordinates in the image you just saw; pass them exactly as they appear. Click a field before typing if it is not focused. type types text; press sends a key combo like "ctrl+l" or "Return".
+- In a browser, prefer opening the destination URL directly in bash, or press ctrl+l and type the URL, over clicking result links.
+- Read every result. If nothing changed, change strategy; never repeat a failing action. If two bash calls have not produced a working path, stop and tell the user what is missing.
+- If a task needs in-app UI and no ui or see input tool is offered, say so and offer a shell equivalent instead of digging through app internals.
+- Finish with a concise summary."""
 
 
 def runs_dir():
@@ -113,6 +123,8 @@ def run_task(client, messages, toolset, log, say=_say):
     t0 = time.monotonic()
     turn = 0
     last_call = None  # (name, args-json) — flags immediate repeats to the model
+    shots = 0
+    last_image_hash = None
 
     def finish(final, turn):
         log(
@@ -156,7 +168,21 @@ def run_task(client, messages, toolset, log, say=_say):
                     args = json.loads(tc["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = {"_raw": tc["function"]["arguments"]}
-                result = tools.dispatch(name, args)
+                if name == "see" and args.get("action") == "screenshot":
+                    shots += 1
+                    if shots > MAX_SHOTS:
+                        result = {
+                            "ok": False,
+                            "error": {
+                                "code": "screenshot_budget_exhausted",
+                                "message": f"screenshot budget ({MAX_SHOTS}) reached for this task",
+                                "hint": "stop taking screenshots; use bash/windows or tell the user what remains",
+                            },
+                        }
+                    else:
+                        result = tools.dispatch(name, args)
+                else:
+                    result = tools.dispatch(name, args)
                 key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
                 if key == last_call:
                     result["_note"] = (
@@ -165,6 +191,17 @@ def run_task(client, messages, toolset, log, say=_say):
                     )
                 last_call = key
                 image = result.pop("_image", None)  # keep base64 out of logs/tool text
+                if image:
+                    digest = hashlib.sha256(image["url"].encode()).hexdigest()
+                    if digest == last_image_hash:
+                        # identical screen: don't resend the image, tell the model
+                        data = result.get("data")
+                        if isinstance(data, dict):
+                            data["image_unchanged"] = True
+                            data["note"] = "screen is identical to the previous screenshot; no new image attached"
+                        image = None
+                    else:
+                        last_image_hash = digest
                 say("action", f"{name} {summarize(args)}")
                 log({"event": "tool", "turn": turn, "tool": name, "args": args, "result": result})
                 messages.append(

@@ -156,6 +156,12 @@ def run_windows(args):
         return run_os(
             "move", *(str(_need(args, k)) for k in ("id", "x", "y", "w", "h"))
         )
+    if action == "wait":
+        return run_os(
+            "wait", str(_need(args, "match")),
+            "--count", str(args.get("count", 1)),
+            "--timeout-ms", str(args.get("timeout_ms", 5000)),
+        )
     if action == "tile":
         ids = args.get("ids") or []
         if ids:
@@ -198,7 +204,11 @@ def run_see(args):
         }
     if action == "click-xy":
         return run_os("click-xy", str(_need(args, "x")), str(_need(args, "y")))
-    return _err("bad_request", f"unknown see action: {action!r}", "use screenshot")
+    if action == "type":
+        return run_os("type", str(_need(args, "text")))
+    if action == "press":
+        return run_os("key", str(_need(args, "keys")))
+    return _err("bad_request", f"unknown see action: {action!r}", "use screenshot|click-xy|type|press")
 
 
 def _can_click():
@@ -213,25 +223,29 @@ def _can_click():
 
 
 def see_schema(can_click):
-    actions = ["screenshot", "click-xy"] if can_click else ["screenshot"]
+    actions = ["screenshot", "click-xy", "type", "press"] if can_click else ["screenshot"]
     note = (
         ""
         if can_click
-        else " click-xy is not available on this machine yet (needs scripts/setup.sh udev + ydotool)."
+        else " Input actions are not available on this machine yet (needs scripts/setup.sh udev + ydotool)."
     )
     return {
         "type": "function",
         "function": {
             "name": "see",
-            "description": "Look at the screen: screenshot captures the whole screen and attaches the image "
-            "so you can see it. Use only when the task is inherently visual or no other tool can reveal "
-            "the state." + note,
+            "description": "Look at the screen and act on it. screenshot captures the whole screen and "
+            "attaches the image. click-xy clicks at x,y given as pixel coordinates in the latest "
+            "screenshot image (tsuro maps them to the screen). type types text into the focused "
+            "control. press sends a key combo like 'ctrl+l', 'Return', 'Tab'. Click a field first "
+            "if it is not focused. Use see only when bash/windows cannot reveal or do it." + note,
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": actions},
-                    "x": {"type": "integer"},
-                    "y": {"type": "integer"},
+                    "x": {"type": "integer", "description": "click-xy: pixel x in the latest screenshot"},
+                    "y": {"type": "integer", "description": "click-xy: pixel y in the latest screenshot"},
+                    "text": {"type": "string", "description": "type: literal text to type"},
+                    "keys": {"type": "string", "description": "press: key combo like ctrl+l or Return"},
                 },
                 "required": ["action"],
             },
@@ -269,15 +283,16 @@ WINDOWS_SCHEMA = {
     "type": "function",
     "function": {
         "name": "windows",
-        "description": "GNOME window control: list / focus / move / tile. Window ids "
-        "come from list. Every mutation returns the fresh window state (after-state).",
+        "description": "GNOME window control: list / focus / move / tile / wait. Window ids "
+        "come from list. wait polls until count windows match (use it after launching a "
+        "GUI app, before screenshotting). Every mutation returns the fresh window state.",
         "parameters": {
             "type": "object",
             "properties": {
-                "action": {"type": "string", "enum": ["list", "focus", "move", "tile"]},
+                "action": {"type": "string", "enum": ["list", "focus", "move", "tile", "wait"]},
                 "match": {
                     "type": "string",
-                    "description": "list: filter by wm_class/title substring. "
+                    "description": "list/wait: filter by wm_class/title substring. "
                     "tile: poll until count windows match.",
                 },
                 "id": {"type": "integer"},

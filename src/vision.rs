@@ -6,11 +6,12 @@
 //! an honest error until scripts/setup.sh runs.
 
 use std::collections::HashMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as Json};
 use zbus::blocking::{Connection, Proxy};
 use zbus::zvariant::{OwnedValue, Value};
@@ -24,6 +25,9 @@ const REQ_IFACE: &str = "org.freedesktop.portal.Request";
 const DC_DEST: &str = "org.gnome.Mutter.DisplayConfig";
 const DC_PATH: &str = "/org/gnome/Mutter/DisplayConfig";
 const DC_IFACE: &str = "org.gnome.Mutter.DisplayConfig";
+const EXT_DEST: &str = "org.gnome.Shell";
+const EXT_PATH: &str = "/org/gnome/Shell/Extensions/Tsuro";
+const EXT_IFACE: &str = "org.gnome.Shell.Extensions.Tsuro";
 
 /// Long edge of the image handed to the model (token budget).
 const MAX_EDGE_PX: u32 = 1280;
@@ -76,10 +80,32 @@ fn display_scale(conn: &Connection) -> f64 {
     read().unwrap_or(1.0)
 }
 
-pub fn shot() -> Result<Json, ToolError> {
-    let conn = Connection::session()
-        .map_err(|e| ToolError::new("session_bus_unavailable", e.to_string()))?;
-    let portal = Proxy::new(&conn, PORTAL_DEST, PORTAL_PATH, SHOT_IFACE).map_err(portal_err)?;
+/// Silent path: ask our shell extension to call Shell.Screenshot directly
+/// (no flash, no shutter sound). Returns Ok when the PNG has landed on disk.
+fn try_extension_shot(conn: &Connection, path: &Path) -> Result<(), ToolError> {
+    let p = Proxy::new(conn, EXT_DEST, EXT_PATH, EXT_IFACE)
+        .map_err(|e| ToolError::new("extension_unavailable", e.to_string()))?;
+    let path_s = path.to_string_lossy().to_string();
+    let accepted: bool = p
+        .call("Shot", &(path_s.as_str(),))
+        .map_err(|e| ToolError::new("extension_unavailable", e.to_string()))?;
+    if !accepted {
+        return Err(ToolError::new("extension_shot_failed", "extension declined the shot"));
+    }
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if path.exists() {
+            return Ok(());
+        }
+        thread::sleep(Duration::from_millis(25));
+    }
+    Err(ToolError::new("extension_shot_timeout", "silent screenshot did not appear"))
+}
+
+/// Fallback path: xdg desktop portal (needs the PermissionStore grant; GNOME
+/// plays the shutter sound and flash on this one).
+fn portal_shot(conn: &Connection, dir: &Path) -> Result<PathBuf, ToolError> {
+    let portal = Proxy::new(conn, PORTAL_DEST, PORTAL_PATH, SHOT_IFACE).map_err(portal_err)?;
 
     // The portal's Response signal arrives on a per-request path we subscribe
     // to *before* calling, so nothing races.
@@ -90,7 +116,7 @@ pub fn shot() -> Result<Json, ToolError> {
         .trim_start_matches(':')
         .replace('.', "_");
     let req_path = format!("{PORTAL_PATH}/request/{unique}/{token}");
-    let req = Proxy::new(&conn, PORTAL_DEST, req_path.as_str(), REQ_IFACE).map_err(portal_err)?;
+    let req = Proxy::new(conn, PORTAL_DEST, req_path.as_str(), REQ_IFACE).map_err(portal_err)?;
     let mut signals = req.receive_signal("Response").map_err(portal_err)?;
 
     let mut opts: HashMap<&str, Value> = HashMap::new();
@@ -128,37 +154,92 @@ pub fn shot() -> Result<Json, ToolError> {
     let uri = results
         .get("uri")
         .ok_or_else(|| ToolError::new("bad_portal_payload", "no uri in portal response"))?;
-    let uri =
-        String::try_from(uri.clone()).map_err(|e| ToolError::new("bad_portal_payload", e.to_string()))?;
+    let uri = String::try_from(uri.clone())
+        .map_err(|e| ToolError::new("bad_portal_payload", e.to_string()))?;
     let src = uri
         .strip_prefix("file://")
         .ok_or_else(|| ToolError::new("bad_portal_payload", format!("unexpected uri {uri}")))?;
 
-    // Copy out of the portal cache, then shrink for the token budget.
-    let millis = SystemTime::now()
+    // Copy out of the portal cache so the caller owns a stable file.
+    let dest = dir.join(format!("portal-{}.png", millis()));
+    std::fs::copy(src, &dest)
+        .map_err(|e| ToolError::new("screenshot_copy_failed", format!("{src}: {e}")))?;
+    Ok(dest)
+}
+
+fn millis() -> u128 {
+    SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis())
-        .unwrap_or(0);
-    let dest = shots_dir()?.join(format!("shot-{millis}.png"));
-    let img = image::open(src)
-        .map_err(|e| ToolError::new("screenshot_read_failed", format!("cannot read {src}: {e}")))?;
-    let (w, h) = (img.width(), img.height());
-    let (nw, nh) = fit(w, h, MAX_EDGE_PX);
-    let img = if (nw, nh) != (w, h) {
+        .unwrap_or(0)
+}
+
+pub fn shot() -> Result<Json, ToolError> {
+    let conn = Connection::session()
+        .map_err(|e| ToolError::new("session_bus_unavailable", e.to_string()))?;
+    let dir = shots_dir()?;
+    let stamp = millis();
+
+    let raw = dir.join(format!("raw-{stamp}.png"));
+    let extension_ok = try_extension_shot(&conn, &raw).is_ok();
+    let src = if extension_ok { raw } else { portal_shot(&conn, &dir)? };
+
+    let img = image::open(&src).map_err(|e| {
+        ToolError::new("screenshot_read_failed", format!("cannot read {}: {e}", src.display()))
+    })?;
+    let (w0, h0) = (img.width(), img.height());
+
+    // Portal / shell screenshots are physical pixels. Logical screen coords are
+    // physical / display_scale; the image we hand the model is further downscaled.
+    let dscale = display_scale(&conn).max(0.01);
+    let logical_w = (w0 as f64 / dscale).round().max(1.0) as u32;
+    let logical_h = (h0 as f64 / dscale).round().max(1.0) as u32;
+
+    let (nw, nh) = fit(w0, h0, MAX_EDGE_PX);
+    let out = if (nw, nh) != (w0, h0) {
         img.resize_exact(nw, nh, image::imageops::FilterType::Triangle)
     } else {
         img
     };
-    img.save(&dest)
+    let dest = dir.join(format!("shot-{stamp}.png"));
+    out.save(&dest)
         .map_err(|e| ToolError::new("screenshot_write_failed", e.to_string()))?;
+    if extension_ok {
+        let _ = std::fs::remove_file(&src);
+    }
+
+    // Remember the image-space -> logical mapping for click-xy.
+    let meta = ShotMeta {
+        img_w: nw,
+        img_h: nh,
+        logical_w,
+        logical_h,
+    };
+    std::fs::write(
+        dir.join(SHOT_META),
+        serde_json::to_string(&meta).unwrap_or_default(),
+    )
+    .map_err(|e| ToolError::new("io_error", e.to_string()))?;
 
     Ok(json!({
         "path": dest,
         "width": nw,
         "height": nh,
-        "scale": display_scale(&conn),
-        "coords": "x/y here are image pixels; logical screen coords = pixel / scale",
+        "logical_width": logical_w,
+        "logical_height": logical_h,
+        "source": if extension_ok { "extension" } else { "portal" },
+        "coords": "click-xy takes x,y as image pixels in this screenshot; tsuro maps them to the screen",
     }))
+}
+
+const SHOT_META: &str = "last_shot.json";
+
+#[derive(Serialize, Deserialize)]
+struct ShotMeta {
+    img_w: u32,
+    img_h: u32,
+    logical_w: u32,
+    logical_h: u32,
 }
 
 fn fit(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
@@ -189,22 +270,123 @@ fn run_ydotool(args: &[&str]) -> Result<(), ToolError> {
     Ok(())
 }
 
-/// Move the pointer to logical (x, y) and left-click via ydotool + ydotoold.
+fn map_image_to_logical(x: i32, y: i32, m: &ShotMeta) -> (i32, i32) {
+    if m.img_w == 0 || m.img_h == 0 {
+        return (x, y);
+    }
+    let lx = (x as f64 * m.logical_w as f64 / m.img_w as f64).round() as i32;
+    let ly = (y as f64 * m.logical_h as f64 / m.img_h as f64).round() as i32;
+    (lx.max(0), ly.max(0))
+}
+
+fn last_shot_meta() -> Option<ShotMeta> {
+    let path = shots_dir().ok()?.join(SHOT_META);
+    let txt = std::fs::read_to_string(path).ok()?;
+    serde_json::from_str(&txt).ok()
+}
+
+/// Move the pointer to the screen point corresponding to image pixel (x, y)
+/// from the latest screenshot, and left-click via ydotool + ydotoold.
 pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
     if x < 0 || y < 0 {
         return Err(ToolError::new("bad_request", "coordinates must be non-negative"));
     }
-    let xs = x.to_string();
-    let ys = y.to_string();
+    let (lx, ly) = match last_shot_meta() {
+        Some(m) => map_image_to_logical(x, y, &m),
+        None => (x, y),
+    };
+    let xs = lx.to_string();
+    let ys = ly.to_string();
     run_ydotool(&["mousemove", "--absolute", "-x", &xs, "-y", &ys])?;
-    std::thread::sleep(std::time::Duration::from_millis(40));
+    thread::sleep(Duration::from_millis(40));
     run_ydotool(&["click", "0xC0"])?;
-    Ok(json!({ "clicked": { "x": x, "y": y } }))
+    Ok(json!({ "clicked": { "x": lx, "y": ly, "image_x": x, "image_y": y } }))
+}
+
+/// Type literal text into whatever has keyboard focus.
+pub fn type_text(text: &str) -> Result<Json, ToolError> {
+    run_ydotool(&["type", "-d", "6", "--", text])?;
+    Ok(json!({ "typed": text }))
+}
+
+fn keycode(name: &str) -> Option<u16> {
+    let n = name.to_lowercase();
+    let code = match n.as_str() {
+        "ctrl" | "control" => 29,
+        "shift" => 42,
+        "alt" => 56,
+        "super" | "meta" | "win" => 125,
+        "enter" | "return" => 28,
+        "esc" | "escape" => 1,
+        "tab" => 15,
+        "space" => 57,
+        "backspace" => 14,
+        "delete" | "del" => 111,
+        "up" => 103,
+        "down" => 108,
+        "left" => 105,
+        "right" => 106,
+        "home" => 102,
+        "end" => 107,
+        "pageup" => 104,
+        "pagedown" => 109,
+        // Linux evdev keycodes are not alphabetical
+        "q" => 16, "w" => 17, "e" => 18, "r" => 19, "t" => 20, "y" => 21,
+        "u" => 22, "i" => 23, "o" => 24, "p" => 25, "a" => 30, "s" => 31,
+        "d" => 32, "f" => 33, "g" => 34, "h" => 35, "j" => 36, "k" => 37,
+        "l" => 38, "z" => 44, "x" => 45, "c" => 46, "v" => 47, "b" => 48,
+        "n" => 49, "m" => 50,
+        s if s.len() == 1 && s.as_bytes()[0].is_ascii_digit() => {
+            let d = s.as_bytes()[0];
+            if d == b'0' { 11 } else { 2 + (d - b'1') as u16 }
+        }
+        "-" => 12,
+        "=" => 13,
+        "[" => 26,
+        "]" => 27,
+        ";" => 39,
+        "'" => 40,
+        "," => 51,
+        "." => 52,
+        "/" => 53,
+        "\\" => 43,
+        "`" => 41,
+        s if s.starts_with('f') => match s[1..].parse::<u16>() {
+            Ok(1) => 59, Ok(2) => 60, Ok(3) => 61, Ok(4) => 62, Ok(5) => 63,
+            Ok(6) => 64, Ok(7) => 65, Ok(8) => 66, Ok(9) => 67, Ok(10) => 68,
+            Ok(11) => 87, Ok(12) => 88,
+            _ => return None,
+        },
+        _ => return None,
+    };
+    Some(code)
+}
+
+/// Press a key combo like "ctrl+l", "ctrl+shift+t" or "Return".
+pub fn press_keys(keys: &str) -> Result<Json, ToolError> {
+    let parts: Vec<&str> = keys.split('+').map(str::trim).filter(|s| !s.is_empty()).collect();
+    if parts.is_empty() {
+        return Err(ToolError::new("bad_request", "empty keys"));
+    }
+    let mut codes = Vec::new();
+    for p in &parts {
+        let c = keycode(p).ok_or_else(|| {
+            ToolError::new("bad_request", format!("unknown key '{p}'"))
+                .with_hint("use names like ctrl, shift, alt, Return, Tab, Escape, letters, digits, F1-F12")
+        })?;
+        codes.push(c);
+    }
+    let mut events: Vec<String> = codes.iter().map(|c| format!("{c}:1")).collect();
+    events.extend(codes.iter().rev().map(|c| format!("{c}:0")));
+    let mut args: Vec<&str> = vec!["key", "-d", "20"];
+    args.extend(events.iter().map(|s| s.as_str()));
+    run_ydotool(&args)?;
+    Ok(json!({ "pressed": keys }))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{fit, keycode, map_image_to_logical, ShotMeta};
 
     #[test]
     fn fit_keeps_small_images() {
@@ -215,5 +397,22 @@ mod tests {
     fn fit_scales_on_the_long_edge() {
         assert_eq!(fit(2560, 1440, 1280), (1280, 720));
         assert_eq!(fit(1440, 2560, 1280), (720, 1280));
+    }
+
+    #[test]
+    fn maps_screenshot_pixels_to_screen_coords() {
+        let m = ShotMeta { img_w: 1280, img_h: 720, logical_w: 1920, logical_h: 1080 };
+        assert_eq!(map_image_to_logical(438, 202, &m), (657, 303));
+        assert_eq!(map_image_to_logical(0, 0, &m), (0, 0));
+        assert_eq!(map_image_to_logical(1280, 720, &m), (1920, 1080));
+    }
+
+    #[test]
+    fn keycode_covers_common_keys() {
+        assert_eq!(keycode("ctrl"), Some(29));
+        assert_eq!(keycode("l"), Some(38));
+        assert_eq!(keycode("Return"), Some(28));
+        assert_eq!(keycode("5"), Some(6));
+        assert_eq!(keycode("nope"), None);
     }
 }

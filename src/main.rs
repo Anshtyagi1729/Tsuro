@@ -59,10 +59,23 @@ enum Cmd {
     },
     /// Print the primary monitor work area
     Workarea,
-    /// Screenshot the whole screen via the xdg portal (PNG, downscaled)
+    /// Wait until `count` windows match a wm_class/title substring
+    Wait {
+        pattern: String,
+        #[arg(long, default_value_t = 1)]
+        count: usize,
+        #[arg(long, default_value_t = 5000)]
+        timeout_ms: u64,
+    },
+    /// Screenshot the whole screen (silent via extension; portal fallback)
     Shot,
-    /// Synthetic click at logical coordinates (needs uinput; stubbed until setup)
+    /// Click at pixel coords from the latest screenshot (mapped to screen)
     ClickXy { x: i32, y: i32 },
+    /// Type literal text into the focused control
+    #[command(name = "type")]
+    Type { text: String },
+    /// Press a key combo like ctrl+l or Return
+    Key { keys: String },
 }
 
 fn main() {
@@ -76,8 +89,11 @@ fn main() {
             wm::tile(&layout, &ids, r#match.as_deref(), count, timeout_ms)
         }
         Cmd::Workarea => wm::workarea(),
+        Cmd::Wait { pattern, count, timeout_ms } => wm::wait(&pattern, count, timeout_ms),
         Cmd::Shot => vision::shot(),
         Cmd::ClickXy { x, y } => vision::click_xy(x, y),
+        Cmd::Type { text } => vision::type_text(&text),
+        Cmd::Key { keys } => vision::press_keys(&keys),
     };
     match result {
         Ok(data) => {
