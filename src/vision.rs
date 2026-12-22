@@ -299,10 +299,18 @@ pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
     crate::input::click_abs(lx, ly, meta.as_ref())
 }
 
+/// Which window has focus right now (echoed after keyboard input so the
+/// model knows where its keystrokes landed).
+fn active_window_note() -> Option<Json> {
+    let v = crate::wm::list(None).ok()?;
+    v.get("active_window").cloned()
+}
+
 /// Type literal text into whatever has keyboard focus.
 pub fn type_text(text: &str) -> Result<Json, ToolError> {
     run_ydotool(&["type", "-d", "6", "--", text])?;
-    Ok(json!({ "typed": text }))
+    thread::sleep(Duration::from_millis(80));
+    Ok(json!({ "typed": text, "active_window": active_window_note() }))
 }
 
 fn keycode(name: &str) -> Option<u16> {
@@ -377,7 +385,8 @@ pub fn press_keys(keys: &str) -> Result<Json, ToolError> {
     let mut args: Vec<&str> = vec!["key", "-d", "20"];
     args.extend(events.iter().map(|s| s.as_str()));
     run_ydotool(&args)?;
-    Ok(json!({ "pressed": keys }))
+    thread::sleep(Duration::from_millis(80));
+    Ok(json!({ "pressed": keys, "active_window": active_window_note() }))
 }
 
 #[cfg(test)]

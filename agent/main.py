@@ -30,6 +30,7 @@ Rules:
 - Screenshots are expensive: at most one per action, never two in a row, and at most 5 per task. If a screenshot comes back unchanged, do not screenshot again.
 - click-xy takes x,y as pixel coordinates in the image you just saw; pass them exactly as they appear. Click a field before typing if it may not be focused. type types text; press sends a key combo like "ctrl+l", "Return", "m".
 - To open a search result, read its URL from the results screenshot and type it with ctrl+l, or add &btnI=1 to a Google search URL. If a click did not change the title or state, switch to keyboard navigation instead of re-clicking.
+- To open several browser windows, run one `google-chrome --new-window <url>` per window with `sleep 0.4` between them, then tile with windows (action tile, match, count).
 - Read every result. If nothing changed, change strategy; never repeat a failing action. If two bash calls have not produced a working path, stop and tell the user what is missing.
 - Finish with a concise summary."""
 
