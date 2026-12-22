@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# tsuro one-time setup. Idempotent. Two steps need sudo; one log-out/in after.
+# Usage: scripts/setup.sh [all|build|ext|udev|ydotool]   (default: all)
+set -euo pipefail
+cd "$(dirname "$0")/.."
+
+EXT_UUID="tsuro-wm@tsuro"
+EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+
+say() { printf '\n== %s ==\n' "$*"; }
+
+step_build() {
+  say "Rust binary (debug)"
+  cargo build
+  say "Python env"
+  uv sync
+}
+
+step_ext() {
+  say "GNOME extension: $EXT_UUID"
+  mkdir -p "$EXT_DIR"
+  cp extension/extension.js extension/metadata.json "$EXT_DIR/"
+  # Enable now; actually activates at next log-in (GNOME caches JS modules).
+  cur="$(gsettings get org.gnome.shell enabled-extensions)"
+  case "$cur" in
+    *"$EXT_UUID"*) : ;;
+    "@as []") gsettings set org.gnome.shell enabled-extensions "['$EXT_UUID']" ;;
+    *) gsettings set org.gnome.shell enabled-extensions "$(printf '%s' "$cur" | sed "s/']\$/', '$EXT_UUID']/")" ;;
+  esac
+  echo "installed to $EXT_DIR (active after next log-out/in)"
+}
+
+step_udev() {
+  say "uinput permissions (sudo)"
+  sudo tee /etc/udev/rules.d/60-tsuro-uinput.rules >/dev/null <<'EOF'
+# tsuro agent: allow uinput group members to create virtual input devices
+KERNEL=="uinput", GROUP="input", MODE="0660"
+EOF
+  sudo udevadm control --reload-rules
+  sudo udevadm trigger --name-match=uinput || true
+  if ! id -nG | grep -qw input; then
+    sudo usermod -aG input "$USER"
+    echo "added $USER to group 'input' (takes effect after next log-out/in)"
+  fi
+}
+
+step_ydotool() {
+  say "ydotool (sudo)"
+  sudo apt-get install -y ydotool
+  sudo systemctl enable --now ydotoold 2>/dev/null || \
+    echo "note: no ydotoold unit — check 'systemctl status ydotoold' after re-login"
+}
+
+case "${1:-all}" in
+  build) step_build ;;
+  ext) step_ext ;;
+  udev) step_udev ;;
+  ydotool) step_ydotool ;;
+  all) step_build; step_ext; step_udev; step_ydotool ;;
+  *) echo "usage: $0 [all|build|ext|udev|ydotool]" >&2; exit 2 ;;
+esac
+
+say "Reminder"
+[ -n "${TSURO_API_KEY:-}" ] || echo "!! TSURO_API_KEY is not set — export it before running the agent."
+echo "Log out and back in once (extension JS cache + input group), then:"
+echo "  cargo test && target/debug/tsuro windows && uv run python agent/main.py \"run date via bash and tell me the time\""
