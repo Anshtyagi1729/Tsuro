@@ -61,6 +61,8 @@ case "${1:-all}" in
 esac
 
 say "Reminder"
-[ -n "${TSURO_API_KEY:-}" ] || echo "!! TSURO_API_KEY is not set — export it before running the agent."
+if [ -z "${TSURO_API_KEY:-}" ] && [ ! -f .env ]; then
+  echo "!! no TSURO_API_KEY in env or .env — the agent will refuse to start."
+fi
 echo "Log out and back in once (extension JS cache + input group), then:"
 echo "  cargo test && target/debug/tsuro windows && uv run python agent/main.py \"run date via bash and tell me the time\""

@@ -3,8 +3,26 @@
 import os
 import time
 import uuid
+from pathlib import Path
 
 import httpx
+
+
+def _load_env_file():
+    """Load repo-root .env into the environment. Real env vars take precedence."""
+    path = Path(__file__).resolve().parent.parent / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text().splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip("'\"")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
 
 API_BASE = "https://opencode.ai/inference/go/openai/v1"
 # GPT-6 Luna: tool-capable, vision-capable, and ~2x faster than the alternatives
@@ -29,6 +47,7 @@ class ApiError(Exception):
 
 class LLM:
     def __init__(self):
+        _load_env_file()
         self.api_key = os.environ.get("TSURO_API_KEY", "")
         if not self.api_key:
             raise ApiError(
