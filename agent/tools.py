@@ -284,8 +284,9 @@ WINDOWS_SCHEMA = {
     "function": {
         "name": "windows",
         "description": "GNOME window control: list / focus / move / tile / wait. Window ids "
-        "come from list. wait polls until count windows match (use it after launching a "
-        "GUI app, before screenshotting). Every mutation returns the fresh window state.",
+        "come from list. wait polls until count windows match and focuses the newest one "
+        "(use it right after launching a GUI app). Results include the active window and "
+        "the list, so no re-check is needed.",
         "parameters": {
             "type": "object",
             "properties": {

@@ -177,6 +177,13 @@ pub fn wait(pattern: &str, count: usize, timeout_ms: u64) -> ToolResult {
         let all = list_all(&conn)?;
         let matched: Vec<&WinInfo> = all.iter().filter(|w| matches_pattern(w, pattern)).collect();
         if matched.len() >= count {
+            // focus the newest matched window so keyboard input lands there
+            let newest = *matched.iter().rev().next().unwrap();
+            let _ = call::<_, bool>(&conn, "Focus", &(newest.id,));
+            sleep(Duration::from_millis(120));
+            let all = list_all(&conn)?;
+            let matched: Vec<&WinInfo> =
+                all.iter().filter(|w| matches_pattern(w, pattern)).collect();
             return Ok(json!({
                 "matched": matched.len(),
                 "windows": matched.iter().take(LIST_CAP).map(|w| window_json(w)).collect::<Vec<_>>(),
