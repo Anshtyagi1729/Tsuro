@@ -38,6 +38,14 @@ say "ydotool (sudo)"
 sudo systemctl disable --now ydotoold 2>/dev/null || true
 sudo apt-get remove -y ydotool
 
+say "xdg portal screenshot permission (no sudo)"
+gdbus call --session \
+  --dest org.freedesktop.impl.portal.PermissionStore \
+  --object-path /org/freedesktop/impl/portal/PermissionStore \
+  --method org.freedesktop.impl.portal.PermissionStore.Set \
+  screenshot true screenshot "{'': ['no']}" "<''>" >/dev/null 2>&1 || true
+echo "screenshot permission revoked for host apps (was: granted)"
+
 say "local state (no sudo): transcripts and run files"
 rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/tsuro"
 

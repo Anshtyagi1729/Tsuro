@@ -17,25 +17,32 @@ class Handler(BaseHTTPRequestHandler):
         if not self.path.endswith("/chat/completions"):
             self.send_error(404)
             return
-        json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
-        Handler.turn += 1
-        if Handler.turn == 1:
-            msg = {
-                "role": "assistant",
-                "content": None,
-                "tool_calls": [
-                    {
-                        "id": "call_1",
-                        "type": "function",
-                        "function": {
-                            "name": "bash",
-                            "arguments": json.dumps({"command": "date"}),
-                        },
-                    }
-                ],
-            }
+        body = json.loads(self.rfile.read(int(self.headers.get("Content-Length", 0))))
+        # vision probe: any request carrying an image gets a color answer
+        last = (body.get("messages") or [{}])[-1].get("content")
+        if isinstance(last, list) and any(
+            isinstance(p, dict) and p.get("type") == "image_url" for p in last
+        ):
+            msg = {"role": "assistant", "content": "Red."}
         else:
-            msg = {"role": "assistant", "content": "Mock final answer: the loop works end-to-end."}
+            Handler.turn += 1
+            if Handler.turn == 1:
+                msg = {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [
+                        {
+                            "id": "call_1",
+                            "type": "function",
+                            "function": {
+                                "name": "bash",
+                                "arguments": json.dumps({"command": "date"}),
+                            },
+                        }
+                    ],
+                }
+            else:
+                msg = {"role": "assistant", "content": "Mock final answer: the loop works end-to-end."}
         out = json.dumps({"choices": [{"index": 0, "message": msg, "finish_reason": "stop"}]}).encode()
         self.send_response(200)
         self.send_header("Content-Type", "application/json")

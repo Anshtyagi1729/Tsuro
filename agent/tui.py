@@ -43,7 +43,7 @@ def main():
         say("error", str(e))
         return 1
 
-    toolset = tools.build_toolset()
+    toolset = tools.build_toolset(client)
     names = ", ".join(t["function"]["name"] for t in toolset)
     print(
         paint(BOLD, f"tsuro · {client.model}")

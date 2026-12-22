@@ -164,6 +164,7 @@ def run_task(client, messages, toolset, log, say=_say):
                         "change strategy instead of repeating"
                     )
                 last_call = key
+                image = result.pop("_image", None)  # keep base64 out of logs/tool text
                 say("action", f"{name} {summarize(args)}")
                 log({"event": "tool", "turn": turn, "tool": name, "args": args, "result": result})
                 messages.append(
@@ -173,6 +174,18 @@ def run_task(client, messages, toolset, log, say=_say):
                         "content": json.dumps(result, ensure_ascii=False),
                     }
                 )
+                if image:
+                    # images ride as a follow-up user message (universal across providers)
+                    messages.append(
+                        {
+                            "role": "user",
+                            "content": [
+                                {"type": "text", "text": "image result for the previous tool call"},
+                                {"type": "image_url", "image_url": image},
+                            ],
+                        }
+                    )
+                    log({"event": "image", "turn": turn, "tool": name})
             prune_images(messages)
         say("note", f"[stop] turn cap ({MAX_TURNS}) reached without a final answer")
         return finish(None, MAX_TURNS)
@@ -196,7 +209,7 @@ def main():
 
     run_id = uuid.uuid4().hex[:12]
     echo(f"tsuro {run_id} · model {client.model} · session {client.session[:8]}")
-    toolset = tools.build_toolset()
+    toolset = tools.build_toolset(client)
     echo(f"tools: {', '.join(t['function']['name'] for t in toolset)}")
 
     messages = [

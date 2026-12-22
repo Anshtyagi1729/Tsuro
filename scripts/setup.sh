@@ -30,6 +30,22 @@ step_ext() {
   echo "installed to $EXT_DIR (active after next log-out/in)"
 }
 
+step_portal() {
+  say "xdg portal screenshot permission (no sudo)"
+  # GNOME 50 cannot parent the portal's permission dialog for host processes
+  # (verified: instant deny + "Failed to associate portal window with parent
+  # window" in the journal), so the grant lives in the portal's PermissionStore.
+  # It keys host apps by '' — equivalent to clicking "Allow": silent
+  # screenshots for unsandboxed processes run by your user. Revocable:
+  # scripts/uninstall.sh.
+  gdbus call --session \
+    --dest org.freedesktop.impl.portal.PermissionStore \
+    --object-path /org/freedesktop/impl/portal/PermissionStore \
+    --method org.freedesktop.impl.portal.PermissionStore.Set \
+    screenshot true screenshot "{'': ['yes']}" "<''>" >/dev/null
+  echo "screenshot permission granted for host apps (revoke: scripts/uninstall.sh)"
+}
+
 step_udev() {
   say "uinput permissions (sudo)"
   sudo tee /etc/udev/rules.d/60-tsuro-uinput.rules >/dev/null <<'EOF'
@@ -59,11 +75,12 @@ step_ytdlp() {
 case "${1:-all}" in
   build) step_build ;;
   ext) step_ext ;;
+  portal) step_portal ;;
   udev) step_udev ;;
   ydotool) step_ydotool ;;
   ytdlp) step_ytdlp ;;
-  all) step_build; step_ext; step_udev; step_ydotool ;;
-  *) echo "usage: $0 [all|build|ext|udev|ydotool|ytdlp]" >&2; exit 2 ;;
+  all) step_build; step_ext; step_portal; step_udev; step_ydotool ;;
+  *) echo "usage: $0 [all|build|ext|portal|udev|ydotool|ytdlp]" >&2; exit 2 ;;
 esac
 
 say "Reminder"

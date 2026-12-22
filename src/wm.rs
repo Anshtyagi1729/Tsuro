@@ -10,35 +10,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use zbus::blocking::{Connection, Proxy};
 
+use crate::ToolError;
+
 const DEST: &str = "org.gnome.Shell";
 const PATH: &str = "/org/gnome/Shell/Extensions/Tsuro";
 const IFACE: &str = "org.gnome.Shell.Extensions.Tsuro";
 
 /// Cap on windows echoed back to the agent (token budget).
 const LIST_CAP: usize = 30;
-
-/// The error half of the response contract.
-#[derive(Debug)]
-pub struct ToolError {
-    pub code: &'static str,
-    pub message: String,
-    pub hint: Option<String>,
-}
-
-impl ToolError {
-    fn new(code: &'static str, message: impl Into<String>) -> Self {
-        Self { code, message: message.into(), hint: None }
-    }
-
-    fn with_hint(mut self, hint: impl Into<String>) -> Self {
-        self.hint = Some(hint.into());
-        self
-    }
-
-    pub fn as_json(&self) -> Value {
-        json!({ "code": self.code, "message": self.message, "hint": self.hint })
-    }
-}
 
 type ToolResult = Result<Value, ToolError>;
 

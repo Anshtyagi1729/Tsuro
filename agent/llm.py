@@ -1,5 +1,6 @@
 """Chat-completions client for the tsuro loop. One persistent connection, one session id per run."""
 
+import json
 import os
 import time
 import uuid
@@ -36,6 +37,14 @@ REQUEST_TIMEOUT = 120.0
 def _api_base():
     """Overridable for offline loop tests (tests/mock_llm.py) and future providers."""
     return os.environ.get("TSURO_API_BASE", API_BASE)
+
+
+def _caps_path():
+    """Where per-model capability probes are cached (vision etc.)."""
+    base = os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))
+    d = Path(base) / "tsuro"
+    d.mkdir(parents=True, exist_ok=True)
+    return d / "caps.json"
 
 # 1x1 red PNG — used by the vision capability probe.
 _RED_PNG = (
@@ -87,12 +96,20 @@ class LLM:
             raise ApiError(f"unexpected response shape: {resp.text[:300]}") from e
 
     def probe_vision(self):
-        """True if this model accepts image blocks. Cached per run.
-
-        Only called once the `see` tool is being considered for registration.
+        """True if this model accepts image blocks. Cached per run AND on disk
+        (per model) so startup only pays the probe once ever.
         """
         if self._vision is not None:
             return self._vision
+        cache_path = _caps_path()
+        try:
+            cache = json.loads(cache_path.read_text())
+        except (OSError, ValueError):
+            cache = {}
+        if self.model in cache:
+            self._vision = bool(cache[self.model])
+            return self._vision
+
         content = [
             {"type": "text", "text": "What solid color fills this image? Answer with one word."},
             {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG}"}},
@@ -115,4 +132,11 @@ class LLM:
                 self._vision = False
         except httpx.HTTPError:
             self._vision = False
+
+        cache[self.model] = self._vision
+        try:
+            cache_path.write_text(json.dumps(cache))
+            os.chmod(cache_path, 0o600)
+        except OSError:
+            pass
         return self._vision

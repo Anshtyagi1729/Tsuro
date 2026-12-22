@@ -1,7 +1,31 @@
+mod vision;
 mod wm;
 
 use clap::{Parser, Subcommand};
-use serde_json::json;
+use serde_json::{json, Value};
+
+/// The error half of the single-line-JSON contract shared by every subcommand.
+#[derive(Debug)]
+pub struct ToolError {
+    pub code: &'static str,
+    pub message: String,
+    pub hint: Option<String>,
+}
+
+impl ToolError {
+    pub fn new(code: &'static str, message: impl Into<String>) -> Self {
+        Self { code, message: message.into(), hint: None }
+    }
+
+    pub fn with_hint(mut self, hint: impl Into<String>) -> Self {
+        self.hint = Some(hint.into());
+        self
+    }
+
+    pub fn as_json(&self) -> Value {
+        json!({ "code": self.code, "message": self.message, "hint": self.hint })
+    }
+}
 
 /// tsuro — OS-facing CLI for the desktop agent.
 /// Contract: exactly one line of JSON on stdout; exit code mirrors `ok`.
@@ -35,6 +59,10 @@ enum Cmd {
     },
     /// Print the primary monitor work area
     Workarea,
+    /// Screenshot the whole screen via the xdg portal (PNG, downscaled)
+    Shot,
+    /// Synthetic click at logical coordinates (needs uinput; stubbed until setup)
+    ClickXy { x: i32, y: i32 },
 }
 
 fn main() {
@@ -48,6 +76,8 @@ fn main() {
             wm::tile(&layout, &ids, r#match.as_deref(), count, timeout_ms)
         }
         Cmd::Workarea => wm::workarea(),
+        Cmd::Shot => vision::shot(),
+        Cmd::ClickXy { x, y } => vision::click_xy(x, y),
     };
     match result {
         Ok(data) => {

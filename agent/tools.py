@@ -6,8 +6,11 @@ One convention across both halves (Python and Rust):
   {"ok": false, "error": {"code", "message", "hint"}} — a tool-level failure.
 """
 
+import base64
 import json
+import os
 import re
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -173,6 +176,63 @@ def run_windows(args):
     return _err("bad_request", f"unknown windows action: {action!r}", "use list|focus|move|tile")
 
 
+# ---- see ----
+
+def run_see(args):
+    action = args.get("action")
+    if action == "screenshot":
+        r = run_os("shot")
+        if not r.get("ok"):
+            return r
+        data = r.get("data", {})
+        try:
+            png = Path(data["path"]).read_bytes()
+        except (OSError, KeyError) as e:
+            return _err("screenshot_read_failed", str(e))
+        # `_image` is lifted out by the loop and attached as a follow-up user
+        # message — the tool message itself stays text-only.
+        return {
+            "ok": True,
+            "data": data,
+            "_image": {"url": "data:image/png;base64," + base64.b64encode(png).decode()},
+        }
+    if action == "click-xy":
+        return run_os("click-xy", str(_need(args, "x")), str(_need(args, "y")))
+    return _err("bad_request", f"unknown see action: {action!r}", "use screenshot")
+
+
+def _can_click():
+    """Synthetic input is ready: uinput writable + ydotool installed."""
+    return shutil.which("ydotool") is not None and os.access("/dev/uinput", os.W_OK)
+
+
+def see_schema(can_click):
+    actions = ["screenshot", "click-xy"] if can_click else ["screenshot"]
+    note = (
+        ""
+        if can_click
+        else " click-xy is not available on this machine yet (needs scripts/setup.sh udev + ydotool)."
+    )
+    return {
+        "type": "function",
+        "function": {
+            "name": "see",
+            "description": "Look at the screen: screenshot captures the whole screen and attaches the image "
+            "so you can see it. Use only when the task is inherently visual or no other tool can reveal "
+            "the state." + note,
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "action": {"type": "string", "enum": actions},
+                    "x": {"type": "integer"},
+                    "y": {"type": "integer"},
+                },
+                "required": ["action"],
+            },
+        },
+    }
+
+
 # ---- schemas ----
 
 BASH_SCHEMA = {
@@ -241,10 +301,15 @@ def dispatch(name, args):
             return run_windows(args)
         except ValueError as e:
             return _err("bad_request", str(e), "check the required arguments for this action")
+    if name == "see":
+        try:
+            return run_see(args)
+        except ValueError as e:
+            return _err("bad_request", str(e), "screenshot needs no args; click-xy needs x and y")
     return _err("unknown_tool", f"no tool named {name!r}", "call only advertised tools")
 
 
-def build_toolset():
+def build_toolset(client):
     """Register the tools that actually work on this machine right now."""
     toolset = [BASH_SCHEMA]
     probe = run_os("windows")
@@ -254,4 +319,8 @@ def build_toolset():
         err = probe.get("error", {})
         hint = err.get("hint") or err.get("message") or "?"
         print(f"[doctor] windows tool off for this run: {err.get('code', '?')} — {hint}")
+    if client.probe_vision():
+        toolset.append(see_schema(_can_click()))
+    else:
+        print("[doctor] see tool off: this model is text-only on the endpoint")
     return toolset
