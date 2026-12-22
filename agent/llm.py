@@ -7,7 +7,9 @@ import uuid
 import httpx
 
 API_BASE = "https://opencode.ai/inference/go/openai/v1"
-DEFAULT_MODEL = "glm-5.3"
+# GPT-6 Luna: tool-capable, vision-capable, and ~2x faster than the alternatives
+# on the live gates. Override per-run with TSURO_MODEL.
+DEFAULT_MODEL = "gpt-6-luna"
 REQUEST_TIMEOUT = 120.0
 
 
