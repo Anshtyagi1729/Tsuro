@@ -253,6 +253,49 @@ def see_schema(can_click):
     }
 
 
+# ---- ui (semantic AT-SPI) ----
+
+def run_ui(args):
+    action = args.get("action")
+    win = [str(args["win_id"])] if "win_id" in args else []
+    if action == "tree":
+        return run_os("uitree", *win)
+    if action == "press":
+        return run_os("key", str(_need(args, "keys")))
+    if action == "click":
+        return run_os("uiclick", str(_need(args, "ref")), *win)
+    if action == "type":
+        return run_os("uitype", str(_need(args, "ref")), str(_need(args, "text")), *win)
+    return _err("bad_request", f"unknown ui action: {action!r}", "use tree|click|type|press")
+
+
+UI_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "ui",
+        "description": "Semantic in-app control, no screenshots. tree: list a window's "
+        "interactive elements as @eN refs with roles and names. click: activate a ref. "
+        "type: set text on a ref. press: send a key combo. Refs are valid only until the "
+        "next ui tree of that window; results always name what was acted on, so a stale "
+        "ref is visible. Prefer ui over see for anything inside a window.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["tree", "click", "type", "press"]},
+                "win_id": {
+                    "type": "integer",
+                    "description": "window id from windows list; default: focused window or most recent tree",
+                },
+                "ref": {"type": "string", "description": "@eN from the latest ui tree"},
+                "text": {"type": "string", "description": "type: text to set on the ref"},
+                "keys": {"type": "string", "description": "press: combo like ctrl+l or Return"},
+            },
+            "required": ["action"],
+        },
+    },
+}
+
+
 # ---- schemas ----
 
 BASH_SCHEMA = {
@@ -328,6 +371,11 @@ def dispatch(name, args):
             return run_see(args)
         except ValueError as e:
             return _err("bad_request", str(e), "screenshot needs no args; click-xy needs x and y")
+    if name == "ui":
+        try:
+            return run_ui(args)
+        except ValueError as e:
+            return _err("bad_request", str(e), "check the required arguments for this action")
     return _err("unknown_tool", f"no tool named {name!r}", "call only advertised tools")
 
 
@@ -345,4 +393,10 @@ def build_toolset(client):
         toolset.append(see_schema(_can_click()))
     else:
         print("[doctor] see tool off: this model is text-only on the endpoint")
+    probe = run_os("uicheck")
+    if probe.get("ok"):
+        toolset.append(UI_SCHEMA)
+    else:
+        err = probe.get("error", {})
+        print(f"[doctor] ui tool off: {err.get('code', '?')} — {err.get('hint') or err.get('message', '?')}")
     return toolset

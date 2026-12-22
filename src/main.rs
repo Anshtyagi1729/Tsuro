@@ -1,3 +1,4 @@
+mod a11y;
 mod input;
 mod vision;
 mod wm;
@@ -77,6 +78,14 @@ enum Cmd {
     Type { text: String },
     /// Press a key combo like ctrl+l or Return
     Key { keys: String },
+    /// Cheap probe: is the a11y bus alive and are any apps exposed?
+    Uicheck,
+    /// List interactive elements of a window as @eN refs (default: focused)
+    Uitree { win: Option<u32> },
+    /// Activate an @eN ref (default window: focused)
+    Uiclick { reference: String, win: Option<u32> },
+    /// Type text into an @eN ref (default window: focused)
+    Uitype { reference: String, text: String, win: Option<u32> },
 }
 
 fn main() {
@@ -95,6 +104,10 @@ fn main() {
         Cmd::ClickXy { x, y } => vision::click_xy(x, y),
         Cmd::Type { text } => vision::type_text(&text),
         Cmd::Key { keys } => vision::press_keys(&keys),
+        Cmd::Uicheck => a11y::check(),
+        Cmd::Uitree { win } => a11y::tree(win),
+        Cmd::Uiclick { reference, win } => a11y::click(&reference, win),
+        Cmd::Uitype { reference, text, win } => a11y::type_text(&reference, &text, win),
     };
     match result {
         Ok(data) => {

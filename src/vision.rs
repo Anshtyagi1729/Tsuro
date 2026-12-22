@@ -299,9 +299,9 @@ pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
     crate::input::click_abs(lx, ly, meta.as_ref())
 }
 
-/// Which window has focus right now (echoed after keyboard input so the
-/// model knows where its keystrokes landed).
-fn active_window_note() -> Option<Json> {
+/// Which window has focus right now (echoed after input so the model knows
+/// where its keystrokes landed).
+pub(crate) fn active_window_note() -> Option<Json> {
     let v = crate::wm::list(None).ok()?;
     v.get("active_window").cloned()
 }

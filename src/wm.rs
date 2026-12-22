@@ -112,6 +112,18 @@ fn bad_id(id: u32) -> ToolError {
         .with_hint("ids come from `tsuro windows`; re-run it")
 }
 
+/// The window with this id, or the focused window when None.
+pub(crate) fn find_window(id: Option<u32>) -> Result<WinInfo, ToolError> {
+    let conn = connect()?;
+    let all = list_all(&conn)?;
+    match id {
+        Some(id) => all.into_iter().find(|w| w.id == id).ok_or_else(|| bad_id(id)),
+        None => all.into_iter().find(|w| w.focused).ok_or_else(|| {
+            ToolError::new("no_focused_window", "no window currently has focus")
+        }),
+    }
+}
+
 // ---- CLI subcommands ----
 
 pub fn list(pattern: Option<&str>) -> ToolResult {
