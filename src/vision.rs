@@ -172,13 +172,34 @@ fn fit(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
     }
 }
 
-/// Synthetic clicking needs uinput (ydotool) — an honest error until setup.
-pub fn click_xy(_x: i32, _y: i32) -> Result<Json, ToolError> {
-    Err(ToolError::new(
-        "uinput_unavailable",
-        "synthetic input is not set up on this machine",
-    )
-    .with_hint("run: scripts/setup.sh udev && scripts/setup.sh ydotool, then log out/in"))
+fn run_ydotool(args: &[&str]) -> Result<(), ToolError> {
+    let status = std::process::Command::new("ydotool")
+        .args(args)
+        .status()
+        .map_err(|e| {
+            ToolError::new("uinput_unavailable", format!("cannot run ydotool: {e}"))
+                .with_hint("run: scripts/setup.sh udev && scripts/setup.sh ydotool")
+        })?;
+    if !status.success() {
+        return Err(
+            ToolError::new("uinput_failed", format!("ydotool {:?} exited {status}", args))
+                .with_hint("is tsuro-ydotoold running? systemctl --user status tsuro-ydotoold"),
+        );
+    }
+    Ok(())
+}
+
+/// Move the pointer to logical (x, y) and left-click via ydotool + ydotoold.
+pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
+    if x < 0 || y < 0 {
+        return Err(ToolError::new("bad_request", "coordinates must be non-negative"));
+    }
+    let xs = x.to_string();
+    let ys = y.to_string();
+    run_ydotool(&["mousemove", "--absolute", "-x", &xs, "-y", &ys])?;
+    std::thread::sleep(std::time::Duration::from_millis(40));
+    run_ydotool(&["click", "0xC0"])?;
+    Ok(json!({ "clicked": { "x": x, "y": y } }))
 }
 
 #[cfg(test)]

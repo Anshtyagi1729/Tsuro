@@ -1,0 +1,12 @@
+[Unit]
+Description=tsuro ydotool daemon (uinput virtual input, runs as your user)
+After=graphical-session.target
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/sg input -c "exec /usr/bin/ydotoold"
+Restart=on-failure
+RestartSec=1
+
+[Install]
+WantedBy=default.target

@@ -202,8 +202,14 @@ def run_see(args):
 
 
 def _can_click():
-    """Synthetic input is ready: uinput writable + ydotool installed."""
-    return shutil.which("ydotool") is not None and os.access("/dev/uinput", os.W_OK)
+    """Synthetic input is ready: ydotool installed and either /dev/uinput is
+    directly writable or the ydotoold socket is up (daemon does the uinput)."""
+    if shutil.which("ydotool") is None:
+        return False
+    if os.access("/dev/uinput", os.W_OK):
+        return True
+    runtime = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.exists(os.path.join(runtime, ".ydotool_socket"))
 
 
 def see_schema(can_click):

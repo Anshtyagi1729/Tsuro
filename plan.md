@@ -9,9 +9,9 @@ Live status as of 2026-12-22.
 | Phase | Status | Notes |
 |---|---|---|
 | **0** Loop, LLM client, bash, transcripts | ✅ done, live-gated | gpt-6-luna default (~2.5s simple tasks); `.env` loaded; guard, background launches, JSONL transcripts |
-| **0.5** OS prerequisites | 🟡 partial | extension installed + enabled in gsettings, **activates at next log-in**; portal screenshot permission **granted** (PermissionStore, revocable); `udev` + `ydotool` **pending sudo** |
-| **1** Tier 1 — `windows` | ✅ built, 🟡 gated on re-login | `src/wm.rs` + vendored `extension/` (frame, focused, Close); 6/6 unit tests; live only after log-in |
-| **2** Tier 3 — `see` | 🟡 half live | `see.screenshot` **live-verified** (model described the real screen in 9.5s); `click-xy` returns honest `uinput_unavailable` until uinput setup |
+| **0.5** OS prerequisites | ✅ done | extension installed + enabled, **needs one more re-login** to load the `has_focus` fix; portal screenshot permission granted (PermissionStore, revocable); `udev` + `ydotool` done; `tsuro-ydotoold` user service active (runs via `sg input`, no root daemon) |
+| **1** Tier 1 — `windows` | ✅ built, fixed, 🟡 gate on re-login | `src/wm.rs` + vendored `extension/`; fixed GNOME 50 `Meta.Window` call (`win.has_focus()`, was `appears_focused`); reload at next login |
+| **2** Tier 3 — `see` | ✅ live | `see.screenshot` verified (model read the screen, 9.5s); `see.click-xy` **live-verified** via ydotool (absolute move + left click); `browser` key/press still to add |
 | **3** Tier 2 — `ui` (AT-SPI) | ⬜ not started | tree / click / type / press with `@eN` refs, `sparse` → `see` escalation |
 | **4** Bench & hardening | ⬜ not started | 12-task eval + iterate prompt/pruning |
 

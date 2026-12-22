@@ -165,6 +165,9 @@ export default class TsuroWm extends Extension {
                 if (win.is_skip_taskbar())
                     continue;
                 const fr = win.get_frame_rect();
+                const focused = typeof win.has_focus === 'function'
+                    ? win.has_focus()
+                    : global.display.focus_window === win;
                 result.push({
                     id: win.get_id(),
                     workspace: wsIndex,
@@ -172,7 +175,7 @@ export default class TsuroWm extends Extension {
                     title: win.get_title() || '',
                     pid: win.get_pid(),
                     frame: {x: fr.x, y: fr.y, w: fr.width, h: fr.height},
-                    focused: win.appears_focused(),
+                    focused,
                 });
             }
         }

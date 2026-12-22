@@ -61,10 +61,14 @@ EOF
 }
 
 step_ydotool() {
-  say "ydotool (sudo)"
+  say "ydotool (sudo apt; daemon runs as your user, no root service)"
   sudo apt-get install -y ydotool
-  sudo systemctl enable --now ydotoold 2>/dev/null || \
-    echo "note: no ydotoold unit — check 'systemctl status ydotoold' after re-login"
+  mkdir -p "$HOME/.config/systemd/user"
+  cp scripts/tsuro-ydotoold.service "$HOME/.config/systemd/user/tsuro-ydotoold.service"
+  systemctl --user daemon-reload
+  systemctl --user enable tsuro-ydotoold.service
+  systemctl --user restart tsuro-ydotoold.service 2>/dev/null || true
+  echo "ydotoold user service enabled (starts at login; sg input handles group)"
 }
 
 step_ytdlp() {

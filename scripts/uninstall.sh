@@ -35,7 +35,9 @@ if id -nG | grep -qw input; then
 fi
 
 say "ydotool (sudo)"
-sudo systemctl disable --now ydotoold 2>/dev/null || true
+systemctl --user disable --now tsuro-ydotoold.service 2>/dev/null || true
+rm -f "$HOME/.config/systemd/user/tsuro-ydotoold.service"
+systemctl --user daemon-reload 2>/dev/null || true
 sudo apt-get remove -y ydotool
 
 say "xdg portal screenshot permission (no sudo)"
