@@ -71,6 +71,30 @@ step_ydotool() {
   echo "ydotoold user service enabled (starts at login; sg input handles group)"
 }
 
+step_voicekey() {
+  say "global voice hotkey: Ctrl+Alt+V (no sudo)"
+  local SCHEMA='org.gnome.settings-daemon.plugins.media-keys'
+  local KEY='/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings'
+  local cur idx path
+  cur="$(gsettings get $SCHEMA custom-keybindings)"
+  if printf '%s' "$cur" | grep -q "voice.trigger"; then
+    echo "hotkey already registered (Ctrl+Alt+V)"
+  else
+    idx=0
+    while printf '%s' "$cur" | grep -q "custom$idx/"; do idx=$((idx+1)); done
+    path="$KEY/custom$idx/"
+    case "$cur" in
+      "@as []") gsettings set $SCHEMA custom-keybindings "['$path']" ;;
+      *) gsettings set $SCHEMA custom-keybindings "$(printf '%s' "$cur" | sed "s|'\]\$|', '$path']|")" ;;
+    esac
+    gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$path name 'tsuro voice'
+    gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$path \
+      command "mkdir -p /run/user/$(id -u)/tsuro && touch /run/user/$(id -u)/tsuro/voice.trigger"
+    gsettings set org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$path binding '<Control><Alt>v'
+    echo "Ctrl+Alt+V registered — press it anywhere to push to talk"
+  fi
+}
+
 step_ytdlp() {
   say "yt-dlp (sudo, optional — resolves video URLs for demos)"
   sudo apt-get install -y yt-dlp
@@ -82,9 +106,10 @@ case "${1:-all}" in
   portal) step_portal ;;
   udev) step_udev ;;
   ydotool) step_ydotool ;;
+  voicekey) step_voicekey ;;
   ytdlp) step_ytdlp ;;
-  all) step_build; step_ext; step_portal; step_udev; step_ydotool ;;
-  *) echo "usage: $0 [all|build|ext|portal|udev|ydotool|ytdlp]" >&2; exit 2 ;;
+  all) step_build; step_ext; step_portal; step_udev; step_ydotool; step_voicekey ;;
+  *) echo "usage: $0 [all|build|ext|portal|udev|ydotool|voicekey|ytdlp]" >&2; exit 2 ;;
 esac
 
 say "Reminder"

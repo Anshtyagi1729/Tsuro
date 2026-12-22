@@ -34,6 +34,16 @@ if id -nG | grep -qw input; then
   echo "removed $USER from group 'input' (takes effect after next log-out/in)"
 fi
 
+say "global voice hotkey (no sudo)"
+for p in $(gsettings get org.gnome.settings-daemon.plugins.media-keys custom-keybindings 2>/dev/null | grep -o "/org/gnome/settings-daemon/plugins/media-keys/custom-keybindings/custom[0-9]*/" || true); do
+  cmd="$(gsettings get "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$p" command 2>/dev/null || true)"
+  case "$cmd" in
+    *voice.trigger*) gsettings set "org.gnome.settings-daemon.plugins.media-keys.custom-keybinding:$p" binding '' ;;
+  esac
+done
+rm -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/tsuro/voice.trigger"
+echo "voice hotkey unbound"
+
 say "ydotool (sudo)"
 systemctl --user disable --now tsuro-ydotoold.service 2>/dev/null || true
 rm -f "$HOME/.config/systemd/user/tsuro-ydotoold.service"

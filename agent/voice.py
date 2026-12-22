@@ -72,11 +72,42 @@ def _rms(pcm: bytes) -> float:
     return math.sqrt(acc / len(samples))
 
 
-def record_utterance(lead_s=8.0, max_s=12.0, silence_s=1.2):
+def trigger_path():
+    """The global hotkey (Ctrl+Alt+V) touches this file to summon voice."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/run/user/{os.getuid()}"
+    return os.path.join(base, "tsuro", "voice.trigger")
+
+
+def _baseline_mtime():
+    try:
+        return os.path.getmtime(trigger_path())
+    except OSError:
+        return -1.0  # file absent: its first-ever touch must fire
+
+
+_last_trigger_mtime = _baseline_mtime()
+
+
+def consume_trigger():
+    """True exactly once per touch of the trigger file."""
+    global _last_trigger_mtime
+    try:
+        mtime = os.path.getmtime(trigger_path())
+    except OSError:
+        _last_trigger_mtime = -1.0
+        return False
+    if mtime != _last_trigger_mtime:
+        _last_trigger_mtime = mtime
+        return True
+    return False
+
+
+def record_utterance(lead_s=8.0, max_s=12.0, silence_s=1.2, stop_check=None):
     """Record one utterance. Returns (pcm_bytes, seconds) or (None, 0).
 
     Energy-based endpointing: calibrates the noise floor for the first 0.5s,
-    then waits for speech and stops after `silence_s` of quiet. Raises
+    then waits for speech and stops after `silence_s` of quiet. `stop_check`
+    is polled every 100ms so a hotkey can cut recording short. Raises
     KeyboardInterrupt cleanly on Ctrl-C (the capture process is killed).
     """
     cmd = _capture_cmd()
@@ -100,6 +131,10 @@ def record_utterance(lead_s=8.0, max_s=12.0, silence_s=1.2):
         pre = list(chunks)  # keep ~0.5s of pre-roll
         waited = 0.0
         while waited < lead_s and len(chunks) * CHUNK_S < max_s:
+            if stop_check is not None and stop_check():
+                if spoken:
+                    break
+                return None, 0.0
             pcm = p.stdout.read(CHUNK * 2)
             if not pcm:
                 break

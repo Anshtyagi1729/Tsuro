@@ -12,7 +12,7 @@ Live status as of 2026-12-22.
 | **0.5** OS prerequisites | ✅ done | extension installed + enabled, **needs one more re-login** to load the `has_focus` fix; portal screenshot permission granted (PermissionStore, revocable); `udev` + `ydotool` done; `tsuro-ydotoold` user service active (runs via `sg input`, no root daemon) |
 | **1** Tier 1 — `windows` | ✅ built, fixed, 🟡 gate on re-login | `src/wm.rs` + vendored `extension/`; fixed GNOME 50 `Meta.Window` call (`win.has_focus()`, was `appears_focused`); reload at next login |
 | **2** Tier 3 — `see` | ✅ live | `see.screenshot` verified (model read the screen, 9.5s); `see.click-xy` **live-verified** via ydotool (absolute move + left click); `browser` key/press still to add |
-| **3** Tier 2 — `ui` (AT-SPI) | ⬜ not started | tree / click / type / press with `@eN` refs, `sparse` → `see` escalation |
+| **3** Tier 2 — `ui` (AT-SPI) | ✅ live-gated | `ui tree/click/type/press` over raw zbus AT-SPI with `@eN` refs; verified: "set a 30s timer" in 19.8s, 11 calls, zero screenshots; voice mode on-device (faster-whisper base.en int8, `/voice` in TUI) |
 | **4** Bench & hardening | ⬜ not started | 12-task eval + iterate prompt/pruning |
 
 **What works right now** (no re-login needed):
