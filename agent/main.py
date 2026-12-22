@@ -1,4 +1,8 @@
-"""tsuro agent loop: system prompt + tools + a plain while loop. Nothing else."""
+"""tsuro agent loop: system prompt + tools + a plain while loop. Nothing else.
+
+One-shot:    uv run python agent/main.py "<task>"
+Interactive: uv run python agent/tui.py
+"""
 
 import json
 import os
@@ -53,10 +57,119 @@ def prune_images(messages):
         ]
 
 
+def _patch_dangling_tool_calls(messages):
+    """After an abort, answer unanswered tool_calls so the next API call isn't
+    rejected for dangling references."""
+    for i in range(len(messages) - 1, -1, -1):
+        m = messages[i]
+        if m.get("role") == "assistant" and m.get("tool_calls"):
+            answered = {
+                x["tool_call_id"] for x in messages[i + 1 :] if x.get("role") == "tool"
+            }
+            for tc in m["tool_calls"]:
+                if tc["id"] not in answered:
+                    messages.append(
+                        {
+                            "role": "tool",
+                            "tool_call_id": tc["id"],
+                            "content": json.dumps(
+                                {
+                                    "ok": False,
+                                    "error": {
+                                        "code": "user_abort",
+                                        "message": "task aborted by user",
+                                    },
+                                }
+                            ),
+                        }
+                    )
+            return
+
+
+def _say(kind, text):
+    """Plain renderer for one-shot mode."""
+    if kind == "action":
+        echo(f"  → {text}")
+    elif kind == "reply":
+        echo(f"[tsuro] {text}")
+    else:
+        echo(text)
+
+
+def run_task(client, messages, toolset, log, say=_say):
+    """Run one task inside `messages` until the model replies without tool calls.
+
+    Returns the final text, or None when capped or aborted. Raises llm.ApiError
+    on endpoint failures so callers decide whether the process survives.
+    `say(kind, text)` renders progress; kinds: action, reply, note.
+    """
+    t0 = time.monotonic()
+
+    def finish(final, turn):
+        log(
+            {
+                "event": "done",
+                "turns": turn,
+                "duration_s": round(time.monotonic() - t0, 1),
+                "final": final,
+            }
+        )
+        return final
+
+    try:
+        for turn in range(1, MAX_TURNS + 1):
+            if time.monotonic() - t0 > WALL_CAP_S:
+                say("note", "[stop] wall-clock cap reached")
+                return finish(None, turn)
+            try:
+                msg = client.chat(messages, toolset)
+            except llm.ApiError as e:
+                log({"event": "api_error", "turn": turn, "error": str(e)})
+                raise
+            messages.append(msg)
+            log(
+                {
+                    "event": "assistant",
+                    "turn": turn,
+                    "latency_s": client.last_latency,
+                    "message": msg,
+                }
+            )
+            if msg.get("content"):
+                say("reply", msg["content"])
+            calls = msg.get("tool_calls") or []
+            if not calls:
+                return finish(msg.get("content"), turn)
+
+            for tc in calls:
+                name = tc["function"]["name"]
+                try:
+                    args = json.loads(tc["function"]["arguments"] or "{}")
+                except json.JSONDecodeError:
+                    args = {"_raw": tc["function"]["arguments"]}
+                result = tools.dispatch(name, args)
+                say("action", f"{name} {summarize(args)}")
+                log({"event": "tool", "turn": turn, "tool": name, "args": args, "result": result})
+                messages.append(
+                    {
+                        "role": "tool",
+                        "tool_call_id": tc["id"],
+                        "content": json.dumps(result, ensure_ascii=False),
+                    }
+                )
+            prune_images(messages)
+        say("note", f"[stop] turn cap ({MAX_TURNS}) reached without a final answer")
+        return finish(None, MAX_TURNS)
+    except KeyboardInterrupt:
+        _patch_dangling_tool_calls(messages)
+        say("note", "[aborted] task interrupted by user")
+        return finish(None, turn)
+
+
 def main():
     prompt = " ".join(sys.argv[1:]).strip()
     if not prompt:
-        echo('usage: uv run python agent/main.py "<task>"')
+        echo('usage: uv run python agent/main.py "<task>"   (interactive: uv run python agent/tui.py)')
         return 2
 
     try:
@@ -82,66 +195,20 @@ def main():
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")
             fh.flush()
 
-        log({
-            "event": "run",
-            "run_id": run_id,
-            "model": client.model,
-            "prompt": prompt,
-            "tools": [t["function"]["name"] for t in toolset],
-        })
-
-        t0 = time.monotonic()
-        final_text = ""
-        turn = 0
-        for turn in range(1, MAX_TURNS + 1):
-            if time.monotonic() - t0 > WALL_CAP_S:
-                echo("[stop] wall-clock cap reached")
-                break
-            try:
-                msg = client.chat(messages, toolset)
-            except llm.ApiError as e:
-                echo(f"[fatal] {e}")
-                log({"event": "api_error", "turn": turn, "error": str(e)})
-                return 1
-
-            messages.append(msg)
-            log({"event": "assistant", "turn": turn, "latency_s": client.last_latency, "message": msg})
-
-            if msg.get("content"):
-                echo(f"[tsuro] {msg['content']}")
-                final_text = msg["content"]
-
-            calls = msg.get("tool_calls") or []
-            if not calls:
-                break
-
-            for tc in calls:
-                name = tc["function"]["name"]
-                try:
-                    args = json.loads(tc["function"]["arguments"] or "{}")
-                except json.JSONDecodeError:
-                    args = {"_raw": tc["function"]["arguments"]}
-                result = tools.dispatch(name, args)
-                echo(f"  → {name} {summarize(args)}")
-                log({"event": "tool", "turn": turn, "tool": name, "args": args, "result": result})
-                messages.append(
-                    {
-                        "role": "tool",
-                        "tool_call_id": tc["id"],
-                        "content": json.dumps(result, ensure_ascii=False),
-                    }
-                )
-
-            prune_images(messages)
-        else:
-            echo(f"[stop] turn cap ({MAX_TURNS}) reached without a final answer")
-
-        log({
-            "event": "done",
-            "turns": turn,
-            "duration_s": round(time.monotonic() - t0, 1),
-            "final": final_text,
-        })
+        log(
+            {
+                "event": "run",
+                "run_id": run_id,
+                "model": client.model,
+                "prompt": prompt,
+                "tools": [t["function"]["name"] for t in toolset],
+            }
+        )
+        try:
+            run_task(client, messages, toolset, log)
+        except llm.ApiError as e:
+            echo(f"[fatal] {e}")
+            return 1
 
     echo(f"transcript: {transcript_path}")
     return 0
