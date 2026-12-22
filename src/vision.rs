@@ -235,11 +235,11 @@ pub fn shot() -> Result<Json, ToolError> {
 const SHOT_META: &str = "last_shot.json";
 
 #[derive(Serialize, Deserialize)]
-struct ShotMeta {
-    img_w: u32,
-    img_h: u32,
-    logical_w: u32,
-    logical_h: u32,
+pub struct ShotMeta {
+    pub img_w: u32,
+    pub img_h: u32,
+    pub logical_w: u32,
+    pub logical_h: u32,
 }
 
 fn fit(w: u32, h: u32, max_edge: u32) -> (u32, u32) {
@@ -285,22 +285,18 @@ fn last_shot_meta() -> Option<ShotMeta> {
     serde_json::from_str(&txt).ok()
 }
 
-/// Move the pointer to the screen point corresponding to image pixel (x, y)
-/// from the latest screenshot, and left-click via ydotool + ydotoold.
+/// Click at image pixel (x, y) from the latest screenshot: map to logical
+/// screen coordinates, then use a true absolute pointer device.
 pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
     if x < 0 || y < 0 {
         return Err(ToolError::new("bad_request", "coordinates must be non-negative"));
     }
-    let (lx, ly) = match last_shot_meta() {
-        Some(m) => map_image_to_logical(x, y, &m),
+    let meta = last_shot_meta();
+    let (lx, ly) = match meta.as_ref() {
+        Some(m) => map_image_to_logical(x, y, m),
         None => (x, y),
     };
-    let xs = lx.to_string();
-    let ys = ly.to_string();
-    run_ydotool(&["mousemove", "--absolute", "-x", &xs, "-y", &ys])?;
-    thread::sleep(Duration::from_millis(40));
-    run_ydotool(&["click", "0xC0"])?;
-    Ok(json!({ "clicked": { "x": lx, "y": ly, "image_x": x, "image_y": y } }))
+    crate::input::click_abs(lx, ly, meta.as_ref())
 }
 
 /// Type literal text into whatever has keyboard focus.

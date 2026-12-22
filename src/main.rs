@@ -1,3 +1,4 @@
+mod input;
 mod vision;
 mod wm;
 
