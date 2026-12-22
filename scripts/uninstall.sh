@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# tsuro uninstall — full undo of scripts/setup.sh. Run after log-in if the
+# extension is active; every part is independent and safe to run repeatedly.
+set -euo pipefail
+
+EXT_UUID="tsuro-wm@tsuro"
+EXT_DIR="$HOME/.local/share/gnome-shell/extensions/$EXT_UUID"
+
+say() { printf '\n== %s ==\n' "$*"; }
+
+say "GNOME extension (no sudo)"
+rm -rf "$EXT_DIR"
+if gnome-extensions list 2>/dev/null | grep -q "$EXT_UUID"; then
+  gnome-extensions disable "$EXT_UUID" 2>/dev/null || true
+fi
+cur="$(gsettings get org.gnome.shell enabled-extensions)"
+case "$cur" in
+  *"$EXT_UUID"*)
+    new="$(printf '%s' "$cur" \
+      | sed -e "s/, '$EXT_UUID'//" \
+            -e "s/'$EXT_UUID', //" \
+            -e "s/\['$EXT_UUID'\]/@as []/")"
+    gsettings set org.gnome.shell enabled-extensions "$new"
+    ;;
+esac
+echo "removed $EXT_DIR and cleared its enabled-extensions entry"
+
+say "uinput rule + input group (sudo)"
+sudo rm -f /etc/udev/rules.d/60-tsuro-uinput.rules
+sudo udevadm control --reload-rules
+sudo udevadm trigger --name-match=uinput || true
+if id -nG | grep -qw input; then
+  sudo gpasswd -d "$USER" input || true
+  echo "removed $USER from group 'input' (takes effect after next log-out/in)"
+fi
+
+say "ydotool (sudo)"
+sudo systemctl disable --now ydotoold 2>/dev/null || true
+sudo apt-get remove -y ydotool
+
+say "local state (no sudo): transcripts and run files"
+rm -rf "${XDG_DATA_HOME:-$HOME/.local/share}/tsuro"
+
+say "Done"
+echo "Log out/in to finish. ~/Documents/Tsuro is just source code —"
+echo "delete that folder (and the GitHub repo) if you want tsuro fully gone."
