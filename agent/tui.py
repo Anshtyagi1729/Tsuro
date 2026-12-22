@@ -2,8 +2,8 @@
 
 Usage: uv run python agent/tui.py
 Commands: /help /tools /model /clear /exit
-Ctrl-D exits; Ctrl-C aborts the running task (context survives).
-Conversation context persists between tasks — "now close them all" works.
+Ctrl-C at the prompt (or Ctrl-D, or /exit) quits; Ctrl-C during a task aborts
+the task and your conversation context survives.
 """
 
 import json
@@ -13,7 +13,7 @@ import uuid
 
 import llm
 import tools
-from main import SYSTEM, open_transcript, run_task, runs_dir
+from main import SYSTEM, _patch_dangling_tool_calls, open_transcript, run_task, runs_dir
 
 _COLOR = sys.stdout.isatty()
 
@@ -47,7 +47,7 @@ def main():
     names = ", ".join(t["function"]["name"] for t in toolset)
     print(
         paint(BOLD, f"tsuro · {client.model}")
-        + paint(DIM, f" · tools: {names} · /help for commands"),
+        + paint(DIM, f" · tools: {names} · /help · Ctrl-C quits"),
         flush=True,
     )
 
@@ -76,8 +76,9 @@ def main():
         except EOFError:
             break
         except KeyboardInterrupt:
+            # universal muscle memory: Ctrl-C at the prompt quits
             print()
-            continue
+            break
         if not line:
             continue
 
@@ -96,7 +97,8 @@ def main():
             elif cmd == "/help":
                 say(
                     "note",
-                    "/tools /model /clear /exit · Ctrl-D exits · Ctrl-C aborts a running task",
+                    "/tools /model /clear /exit — Ctrl-C or Ctrl-D quits; "
+                    "Ctrl-C during a running task aborts it",
                 )
             else:
                 say("note", f"unknown command {cmd} — try /help")
@@ -109,6 +111,10 @@ def main():
             run_task(client, messages, toolset, log, say)
         except llm.ApiError as e:
             say("error", str(e))
+        except KeyboardInterrupt:
+            # a second Ctrl-C landed during the abort patching — never crash
+            _patch_dangling_tool_calls(messages)
+            say("note", "[aborted] forced")
         print(paint(DIM, f"  done in {time.monotonic() - t0:.1f}s"), flush=True)
 
     log({"event": "session_end", "messages": len(messages)})
@@ -118,4 +124,8 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        print("\nbye.")
+        sys.exit(130)
