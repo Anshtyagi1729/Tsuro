@@ -1,0 +1,95 @@
+"""Chat-completions client for the tsuro loop. One persistent connection, one session id per run."""
+
+import os
+import time
+import uuid
+
+import httpx
+
+API_BASE = "https://opencode.ai/inference/go/openai/v1"
+DEFAULT_MODEL = "glm-5.3"
+REQUEST_TIMEOUT = 120.0
+
+
+def _api_base():
+    """Overridable for offline loop tests (tests/mock_llm.py) and future providers."""
+    return os.environ.get("TSURO_API_BASE", API_BASE)
+
+# 1x1 red PNG — used by the vision capability probe.
+_RED_PNG = (
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+)
+
+
+class ApiError(Exception):
+    pass
+
+
+class LLM:
+    def __init__(self):
+        self.api_key = os.environ.get("TSURO_API_KEY", "")
+        if not self.api_key:
+            raise ApiError(
+                "TSURO_API_KEY is not set. Export it first: export TSURO_API_KEY=oc_sk_..."
+            )
+        self.model = os.environ.get("TSURO_MODEL", DEFAULT_MODEL)
+        self.session = uuid.uuid4().hex
+        self.last_latency = None
+        self._vision = None
+        self._client = httpx.Client(
+            base_url=_api_base(),
+            # both headers below are required by the inference service's protocol
+            headers={
+                "Authorization": f"Bearer {self.api_key}",
+                "User-Agent": "tsuro/0.1",
+                "x-opencode-session": self.session,
+            },
+            timeout=REQUEST_TIMEOUT,
+        )
+
+    def chat(self, messages, tools):
+        """One non-streaming chat-completions turn. Returns the assistant message."""
+        payload = {"model": self.model, "messages": messages, "tools": tools, "stream": False}
+        started = time.monotonic()
+        try:
+            resp = self._client.post("/chat/completions", json=payload)
+        except httpx.HTTPError as e:
+            raise ApiError(f"network error calling the LLM endpoint: {e}") from e
+        self.last_latency = round(time.monotonic() - started, 2)
+        if resp.status_code != 200:
+            raise ApiError(f"LLM endpoint returned {resp.status_code}: {resp.text[:300]}")
+        try:
+            return resp.json()["choices"][0]["message"]
+        except (KeyError, IndexError, ValueError) as e:
+            raise ApiError(f"unexpected response shape: {resp.text[:300]}") from e
+
+    def probe_vision(self):
+        """True if this model accepts image blocks. Cached per run.
+
+        Only called once the `see` tool is being considered for registration.
+        """
+        if self._vision is not None:
+            return self._vision
+        content = [
+            {"type": "text", "text": "What solid color fills this image? Answer with one word."},
+            {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{_RED_PNG}"}},
+        ]
+        try:
+            resp = self._client.post(
+                "/chat/completions",
+                json={
+                    "model": self.model,
+                    "messages": [{"role": "user", "content": content}],
+                    "stream": False,
+                },
+            )
+            if resp.status_code == 200:
+                # this gateway 400s text-only models on image content, so a 200
+                # with any answer means images are accepted
+                text = (resp.json().get("choices") or [{}])[0].get("message", {}).get("content") or ""
+                self._vision = bool(str(text).strip())
+            else:
+                self._vision = False
+        except httpx.HTTPError:
+            self._vision = False
+        return self._vision
