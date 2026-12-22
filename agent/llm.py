@@ -13,6 +13,8 @@ def _load_env_file():
     path = Path(__file__).resolve().parent.parent / ".env"
     if not path.exists():
         return
+    if path.stat().st_mode & 0o077:
+        path.chmod(0o600)  # key material must never be group/world-readable
     for line in path.read_text().splitlines():
         line = line.strip()
         if not line or line.startswith("#") or "=" not in line:

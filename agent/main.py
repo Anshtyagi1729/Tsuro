@@ -31,6 +31,13 @@ def runs_dir():
     return d
 
 
+def open_transcript(path):
+    """Transcripts hold activity logs (window titles, command output) — 0600."""
+    fh = path.open("w")
+    os.chmod(path, 0o600)
+    return fh
+
+
 def echo(msg):
     print(msg, flush=True)
 
@@ -104,6 +111,8 @@ def run_task(client, messages, toolset, log, say=_say):
     `say(kind, text)` renders progress; kinds: action, reply, note.
     """
     t0 = time.monotonic()
+    turn = 0
+    last_call = None  # (name, args-json) — flags immediate repeats to the model
 
     def finish(final, turn):
         log(
@@ -148,6 +157,13 @@ def run_task(client, messages, toolset, log, say=_say):
                 except json.JSONDecodeError:
                     args = {"_raw": tc["function"]["arguments"]}
                 result = tools.dispatch(name, args)
+                key = (name, json.dumps(args, sort_keys=True, ensure_ascii=False))
+                if key == last_call:
+                    result["_note"] = (
+                        "identical call as the previous one — if it did not help, "
+                        "change strategy instead of repeating"
+                    )
+                last_call = key
                 say("action", f"{name} {summarize(args)}")
                 log({"event": "tool", "turn": turn, "tool": name, "args": args, "result": result})
                 messages.append(
@@ -189,7 +205,7 @@ def main():
     ]
 
     transcript_path = runs_dir() / f"{run_id}.jsonl"
-    with transcript_path.open("w") as fh:
+    with open_transcript(transcript_path) as fh:
 
         def log(record):
             fh.write(json.dumps(record, ensure_ascii=False) + "\n")

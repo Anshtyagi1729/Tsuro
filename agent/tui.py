@@ -13,7 +13,7 @@ import uuid
 
 import llm
 import tools
-from main import SYSTEM, run_task, runs_dir
+from main import SYSTEM, open_transcript, run_task, runs_dir
 
 _COLOR = sys.stdout.isatty()
 
@@ -53,7 +53,7 @@ def main():
 
     session = uuid.uuid4().hex[:12]
     transcript_path = runs_dir() / f"tui-{session}.jsonl"
-    fh = transcript_path.open("w")
+    fh = open_transcript(transcript_path)
 
     def log(record):
         fh.write(json.dumps(record, ensure_ascii=False) + "\n")

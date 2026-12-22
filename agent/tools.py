@@ -27,6 +27,7 @@ _BLOCKED_PATTERNS = [
     re.compile(r":\(\)\s*\{.*\};\s*:"),  # fork bomb
     re.compile(r"\bchmod\s+-R\s+777\s+/"),
     re.compile(r"\b(shutdown|reboot|poweroff|halt)\b"),
+    re.compile(r"\b(?:curl|wget)\b[^|;]*\|\s*(?:sudo\s+)?(?:ba|z|fi|da)?sh\b"),  # download-pipe-to-shell
 ]
 
 _ROOTY_TARGETS = {

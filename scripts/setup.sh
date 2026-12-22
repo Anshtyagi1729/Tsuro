@@ -51,13 +51,19 @@ step_ydotool() {
     echo "note: no ydotoold unit — check 'systemctl status ydotoold' after re-login"
 }
 
+step_ytdlp() {
+  say "yt-dlp (sudo, optional — resolves video URLs for demos)"
+  sudo apt-get install -y yt-dlp
+}
+
 case "${1:-all}" in
   build) step_build ;;
   ext) step_ext ;;
   udev) step_udev ;;
   ydotool) step_ydotool ;;
+  ytdlp) step_ytdlp ;;
   all) step_build; step_ext; step_udev; step_ydotool ;;
-  *) echo "usage: $0 [all|build|ext|udev|ydotool]" >&2; exit 2 ;;
+  *) echo "usage: $0 [all|build|ext|udev|ydotool|ytdlp]" >&2; exit 2 ;;
 esac
 
 say "Reminder"
