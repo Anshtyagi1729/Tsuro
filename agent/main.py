@@ -13,6 +13,7 @@ import uuid
 from pathlib import Path
 
 import llm
+import safety
 import tools
 
 MAX_TURNS = 20
@@ -21,18 +22,20 @@ WALL_CAP_S = 300.0
 
 SYSTEM = """You are tsuro, a desktop agent on Ubuntu GNOME (Wayland). You complete tasks by acting, not describing.
 
-Preference order: 1. bash (launch apps/URLs, files, gsettings, system CLIs) 2. windows (list/focus/move/tile/wait) 3. ui (semantic in-app control: tree lists named elements as @eN refs; click/type act on refs, no screenshots) 4. see (screenshot + input). Only call tools that are offered.
+Preference order: 1. bash (launch apps/URLs, files, gsettings, system CLIs) 2. browser (DOM-level browser control over DevTools: tabs, visible page text + @eN refs, click/type/eval, no screenshots) 3. windows (list/focus/move/tile/wait) 4. ui (semantic AT-SPI control: tree lists named elements as @eN refs; click/type act on refs, no screenshots) 5. see (screenshot + input). Only call tools that are offered.
 
 Rules:
 - Use the cheapest tier. Run read-only discovery commands (command -v, ls, --help) in the foreground; background=true is only for GUI apps.
-- For anything inside an app window, call ui tree first and act on @eN refs. After launching a GUI app: windows wait, then ui tree with that win_id. Only use see when ui reports sparse:true or the element you need is not in the tree.
-- After launching a GUI app, call windows wait once: it polls until the window appears and focuses it. Its result already contains the active window and the list; do not list again.
-- Window titles are ground truth. Verify navigation and page state by title, not by screenshots.
+- For browser tasks use browser first: launch with the URL (or open if already attached), snapshot for page text + @eN refs, then click/type/eval. Only fall back to see for visual layout, captchas, video/canvas, or sites that reject synthetic clicks. If launch reports browser_debug_unavailable, an existing browser is running without debugging: close it and retry, or use see.
+- Non-browser app windows: call ui tree first and act on @eN refs. After launching a GUI app: windows wait, then ui tree with that win_id. Only use see when ui reports sparse:true or the element you need is not in the tree.
+- After launching a GUI app, call windows wait once: its result already contains the active window and the list; do not list again. (browser launch/open already attach.)
+- Window titles and URLs are ground truth. Verify page state by title/url, not screenshots.
 - Screenshots are expensive: at most one per action, never two in a row, and at most 5 per task. If a screenshot comes back unchanged, do not screenshot again.
 - click-xy takes x,y as pixel coordinates in the image you just saw; pass them exactly as they appear. Click a field before typing if it may not be focused. type types text; press sends a key combo like "ctrl+l", "Return", "m".
-- To open a search result, read its URL from the results screenshot and type it with ctrl+l, or add &btnI=1 to a Google search URL. If a click did not change the title or state, switch to keyboard navigation instead of re-clicking.
-- To open several browser windows, run one `google-chrome --new-window <url>` per window with `sleep 0.4` between them, then tile with windows (action tile, match, count).
+- If a browser click does not change the page, switch to eval or keyboard navigation instead of re-clicking.
+- To open several browser WINDOWS (e.g. for a tiling grid), run one `google-chrome --new-window <url>` per window with `sleep 0.4` between them, then tile with windows (action tile, match, count). For tabs, use browser open with new_tab=true.
 - Read every result. If nothing changed, change strategy; never repeat a failing action. If two bash calls have not produced a working path, stop and tell the user what is missing.
+- If a tool result says user_declined, the user refused that exact action: do not retry it, ask or take a different path.
 - Finish with a concise summary."""
 
 
@@ -115,12 +118,17 @@ def _say(kind, text):
         echo(text)
 
 
-def run_task(client, messages, toolset, log, say=_say):
+def run_task(client, messages, toolset, log, say=_say, cancel=None, confirm=None):
     """Run one task inside `messages` until the model replies without tool calls.
 
-    Returns the final text, or None when capped or aborted. Raises llm.ApiError
-    on endpoint failures so callers decide whether the process survives.
-    `say(kind, text)` renders progress; kinds: action, reply, note.
+    Returns the final text, or None when capped, cancelled or aborted. Raises
+    llm.ApiError on endpoint failures so callers decide whether the process
+    survives. `say(kind, text)` renders progress; kinds: action, reply, note.
+    `cancel` (a threading.Event) lets another thread interrupt between turns
+    and tool calls — used for voice-mode barge-in. `confirm(name, args)`
+    runs before each tool call is dispatched; returning False declines it
+    without dispatching (the model sees a user_declined result and adapts).
+    confirm=None auto-approves everything (yolo mode and one-shot runs).
     """
     t0 = time.monotonic()
     turn = 0
@@ -128,19 +136,31 @@ def run_task(client, messages, toolset, log, say=_say):
     shots = 0
     last_image_hash = None
 
-    def finish(final, turn):
-        log(
-            {
-                "event": "done",
-                "turns": turn,
-                "duration_s": round(time.monotonic() - t0, 1),
-                "final": final,
-            }
-        )
+    def cancelled():
+        return cancel is not None and cancel.is_set()
+
+    def finish(final, turn, interrupted=False):
+        record = {
+            "event": "done",
+            "turns": turn,
+            "duration_s": round(time.monotonic() - t0, 1),
+            "final": final,
+        }
+        if interrupted:
+            record["interrupted"] = True
+        log(record)
         return final
+
+    def stop_now(turn):
+        _patch_dangling_tool_calls(messages)
+        prune_images(messages)
+        say("note", "[interrupted]")
+        return finish(None, turn, interrupted=True)
 
     try:
         for turn in range(1, MAX_TURNS + 1):
+            if cancelled():
+                return stop_now(turn)
             if time.monotonic() - t0 > WALL_CAP_S:
                 say("note", "[stop] wall-clock cap reached")
                 return finish(None, turn)
@@ -149,6 +169,19 @@ def run_task(client, messages, toolset, log, say=_say):
             except llm.ApiError as e:
                 log({"event": "api_error", "turn": turn, "error": str(e)})
                 raise
+            if cancelled():
+                # Keep history well-formed: record the reply, but don't act or speak it.
+                messages.append(msg)
+                log(
+                    {
+                        "event": "assistant",
+                        "turn": turn,
+                        "latency_s": client.last_latency,
+                        "message": msg,
+                        "cancelled": True,
+                    }
+                )
+                return stop_now(turn)
             messages.append(msg)
             log(
                 {
@@ -165,12 +198,24 @@ def run_task(client, messages, toolset, log, say=_say):
                 return finish(msg.get("content"), turn)
 
             for tc in calls:
+                if cancelled():
+                    break
                 name = tc["function"]["name"]
                 try:
                     args = json.loads(tc["function"]["arguments"] or "{}")
                 except json.JSONDecodeError:
                     args = {"_raw": tc["function"]["arguments"]}
-                if name == "see" and args.get("action") == "screenshot":
+                if confirm is not None and confirm(name, args) is False:
+                    result = {
+                        "ok": False,
+                        "error": {
+                            "code": "user_declined",
+                            "message": "The user declined this action. Do not attempt it "
+                            "again in this task; ask the user or choose a different approach.",
+                            "hint": safety.describe(name, args),
+                        },
+                    }
+                elif name == "see" and args.get("action") == "screenshot":
                     shots += 1
                     if shots > MAX_SHOTS:
                         result = {
@@ -225,6 +270,8 @@ def run_task(client, messages, toolset, log, say=_say):
                         }
                     )
                     log({"event": "image", "turn": turn, "tool": name})
+            if cancelled():
+                return stop_now(turn)
             prune_images(messages)
         say("note", f"[stop] turn cap ({MAX_TURNS}) reached without a final answer")
         return finish(None, MAX_TURNS)

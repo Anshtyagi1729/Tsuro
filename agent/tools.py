@@ -14,6 +14,8 @@ import shutil
 import subprocess
 from pathlib import Path
 
+import browser
+
 ROOT = Path(__file__).resolve().parent.parent
 TSURO_BIN = ROOT / "target" / "debug" / "tsuro"
 
@@ -269,6 +271,57 @@ def run_ui(args):
     return _err("bad_request", f"unknown ui action: {action!r}", "use tree|click|type|press")
 
 
+BROWSER_SCHEMA = {
+    "type": "function",
+    "function": {
+        "name": "browser",
+        "description": "Browser control over DevTools (Chrome CDP / Firefox+Zen "
+        "BiDi), no screenshots. launch starts/attaches with remote debugging; "
+        "snapshot gives visible page text + interactive elements as @eN refs "
+        "(valid until the next snapshot); click/type act on refs; open/tabs/eval/"
+        "back/forward/reload/close manage the page. Fall back to see for visual "
+        "layout, captchas, video/canvas, or sites that reject synthetic clicks.",
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": [
+                        "launch", "tabs", "open", "snapshot", "click", "type",
+                        "press", "eval", "back", "forward", "reload", "close",
+                    ],
+                },
+                "url": {"type": "string", "description": "open/launch: URL (scheme optional)"},
+                "new_tab": {
+                    "type": "boolean",
+                    "description": "open: create a new tab instead of navigating current",
+                },
+                "tab": {"type": "string", "description": "tab id from tabs/open; default current tab"},
+                "ref": {"type": "string", "description": "click/type: @eN from the latest snapshot"},
+                "text": {"type": "string", "description": "type: literal text to enter"},
+                "submit": {
+                    "type": "boolean",
+                    "description": "type: submit the field's form after typing",
+                },
+                "keys": {
+                    "type": "string",
+                    "description": "press: key combo like Enter, Escape, Tab, ctrl+a",
+                },
+                "script": {
+                    "type": "string",
+                    "description": "eval: JS expression/statements, awaited; JSON-serializable result",
+                },
+                "browser": {
+                    "type": "string",
+                    "enum": ["auto", "zen", "chrome", "firefox"],
+                    "description": "launch: which browser (default auto prefers zen)",
+                },
+            },
+            "required": ["action"],
+        },
+    },
+}
+
 UI_SCHEMA = {
     "type": "function",
     "function": {
@@ -366,6 +419,8 @@ def dispatch(name, args):
             return run_windows(args)
         except ValueError as e:
             return _err("bad_request", str(e), "check the required arguments for this action")
+    if name == "browser":
+        return browser.run(args if isinstance(args, dict) else {})
     if name == "see":
         try:
             return run_see(args)
@@ -382,6 +437,8 @@ def dispatch(name, args):
 def build_toolset(client):
     """Register the tools that actually work on this machine right now."""
     toolset = [BASH_SCHEMA]
+    if browser.available():
+        toolset.append(BROWSER_SCHEMA)
     probe = run_os("windows")
     if probe.get("ok"):
         toolset.append(WINDOWS_SCHEMA)

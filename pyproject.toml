@@ -6,3 +6,8 @@ dependencies = [
     "httpx>=0.29.0",
     "faster-whisper>=1.1.0",
 ]
+
+[project.optional-dependencies]
+voice = [
+    "onnxruntime>=1.32.0",
+]

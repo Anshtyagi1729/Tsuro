@@ -28,9 +28,15 @@ def _load_env_file():
 
 
 API_BASE = "https://opencode.ai/inference/go/openai/v1"
-# GPT-6 Luna: tool-capable, vision-capable, and ~2x faster than the alternatives
-# on the live gates. Override per-run with TSURO_MODEL.
+# deepseek-v4.1-flash is the fast default; gpt-6-luna is the tool+vision
+# alternative. Switch live with /model in the TUI, or per-run with TSURO_MODEL.
 DEFAULT_MODEL = "gpt-6-luna"
+MODELS = {  # /model aliases -> endpoint ids (luna: verified default, fastest tool calls)
+    "luna": "gpt-6-luna",
+    "haiku": "claude-haiku-5-5",
+    "kimi": "kimi-k3.2-flash",
+    "ds": "deepseek-v4.1-flash-fast",
+}
 REQUEST_TIMEOUT = 120.0
 
 
@@ -94,6 +100,11 @@ class LLM:
             return resp.json()["choices"][0]["message"]
         except (KeyError, IndexError, ValueError) as e:
             raise ApiError(f"unexpected response shape: {resp.text[:300]}") from e
+
+    def set_model(self, name):
+        """Swap the model at runtime; the vision probe reruns for the new id."""
+        self.model = name
+        self._vision = None
 
     def probe_vision(self):
         """True if this model accepts image blocks. Cached per run AND on disk

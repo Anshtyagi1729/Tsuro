@@ -511,11 +511,18 @@ dependencies = [
     { name = "httpx" },
 ]
 
+[package.optional-dependencies]
+voice = [
+    { name = "onnxruntime" },
+]
+
 [package.metadata]
 requires-dist = [
     { name = "faster-whisper", specifier = ">=1.1.0" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "onnxruntime", marker = "extra == 'voice'", specifier = ">=1.32.0" },
 ]
+provides-extras = ["voice"]
 
 [[package]]
 name = "typing-extensions"

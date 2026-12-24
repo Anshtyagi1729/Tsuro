@@ -1,14 +1,19 @@
 """tsuro TUI — a tiny interactive agent loop. ANSI colors, zero new dependencies
-(beyond on-device faster-whisper for voice).
+(beyond on-device faster-whisper for STT).
 
-Usage: uv run python agent/tui.py
-Commands: /help /tools /model /voice /redo /transcript /clear /exit
+Usage: uv run python agent/tui.py [--voice]
+Commands: /help /tools /model /safe /yolo /voice /redo /transcript /clear /exit
 Ctrl-C at the prompt (or Ctrl-D, or /exit) quits; Ctrl-C during a task aborts
-the task and your conversation context survives. /voice listens on-device.
+the task and your conversation context survives.
+Voice mode (/voice, Alt+V, F9, or the global Ctrl+Alt+V) listens hands-free:
+speak to act, talk again while it works to interrupt and redirect, say
+"voice off" or press Ctrl-C to leave voice mode. It only listens — replies
+are printed, never spoken.
 """
 
 import json
 import os
+import queue
 import re
 import select
 import sys
@@ -19,11 +24,14 @@ import tty
 import uuid
 
 import llm
+import safety
 import tools
 import voice
 from main import SYSTEM, _patch_dangling_tool_calls, open_transcript, run_task, runs_dir
 
 _COLOR = sys.stdout.isatty()
+_IO_LOCK = threading.RLock()
+_STATUS = {"text": None}
 
 
 def paint(code, s):
@@ -33,15 +41,51 @@ def paint(code, s):
 BOLD, DIM, CYAN, GREEN, YELLOW, RED = "1", "2", "36", "32", "33", "31"
 
 
+def _draw_status_locked(text):
+    """Ephemeral bottom status line (TTY only). Caller holds _IO_LOCK."""
+    prev = _STATUS["text"]
+    if not _COLOR:
+        _STATUS["text"] = text
+        return
+    if text:
+        if text != prev:
+            sys.stdout.write("\r\x1b[K" + paint(DIM, text))
+            sys.stdout.flush()
+            _STATUS["text"] = text
+    elif prev is not None:
+        sys.stdout.write("\r\x1b[K")
+        sys.stdout.flush()
+        _STATUS["text"] = None
+
+
+def status(text):
+    with _IO_LOCK:
+        _draw_status_locked(text)
+
+
+def dim_line(text):
+    with _IO_LOCK:
+        _draw_status_locked(None)
+        print(paint(DIM, text), flush=True)
+
+
 def say(kind, text):
-    if kind == "action":
-        print(paint(CYAN, f"  → {text}"), flush=True)
-    elif kind == "reply":
-        print(paint(GREEN + ";1", render(text)), flush=True)
-    elif kind == "error":
-        print(paint(RED, f"[error] {text}"), flush=True)
-    else:
-        print(paint(YELLOW, str(text)), flush=True)
+    with _IO_LOCK:
+        _draw_status_locked(None)
+        if kind == "action":
+            print(paint(CYAN, f"  → {text}"), flush=True)
+        elif kind == "reply":
+            print(paint(GREEN + ";1", render(text)), flush=True)
+        elif kind == "error":
+            print(paint(RED, f"[error] {text}"), flush=True)
+        else:
+            print(paint(YELLOW, str(text)), flush=True)
+
+
+def you_line(text):
+    with _IO_LOCK:
+        _draw_status_locked(None)
+        print(paint(BOLD, "you: ") + text, flush=True)
 
 
 def render(text):
@@ -51,20 +95,51 @@ def render(text):
     return text
 
 
+_VOICE_KEY_SEQS = (b"\x1bv", b"\x1bV", b"\x1b[20~")
+
+
 def _is_voice_key(data: bytes) -> bool:
     """Alt+V (ESC v) or F9 (ESC [ 2 0 ~) — the in-terminal voice keys."""
-    return (
-        data.startswith(b"\x1bv")
-        or data.startswith(b"\x1bV")
-        or data.startswith(b"\x1b[20~")
-    )
+    return any(seq in data for seq in _VOICE_KEY_SEQS)
+
+
+def _scan_control_keys(pending, data):
+    """Accumulate bytes across reads; return (exit_requested, new_pending).
+
+    key sequences can split across os.read calls; keep the longest matching
+    suffix so Alt+V/F9 never get lost between 50ms polls.
+    """
+    buf = pending + data
+    if _is_voice_key(buf) or b"\x03" in buf or b"\x04" in buf:
+        return True, b""
+    keep = 0
+    for seq in _VOICE_KEY_SEQS:
+        for n in range(1, len(seq)):
+            if buf.endswith(seq[:n]):
+                keep = max(keep, n)
+    return False, buf[-keep:] if keep else b""
+
+
+def _enter_cbreak():
+    """Switch stdin to cbreak (still allowing signals). Returns (fd, old)."""
+    if not sys.stdin.isatty():
+        return None, None
+    fd = sys.stdin.fileno()
+    old = termios.tcgetattr(fd)
+    tty.setcbreak(fd)
+    return fd, old
+
+
+def _restore_term(fd, old):
+    if fd is not None and old is not None:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
 def prompt_line(prompt):
     """cbreak prompt with hotkeys. Returns (line, None) | (None, 'voice') | (None, 'quit').
 
-    Alt+V or F9 starts push-to-talk; the GNOME global keybinding touches the
-    trigger file which is polled here too. Ctrl-C / Ctrl-D quit.
+    Alt+V or F9 toggles hands-free voice mode; the GNOME global keybinding
+    touches the trigger file which is polled here too. Ctrl-C / Ctrl-D quit.
     """
     if not sys.stdin.isatty():
         # non-interactive (piped/mock): plain input, still honor the trigger
@@ -143,72 +218,296 @@ def prompt_line(prompt):
         termios.tcsetattr(fd, termios.TCSADRAIN, old)
 
 
-def voice_once(run_prompt):
-    """Push-to-talk: hotkey starts, hotkey/silence stops, live indicator."""
-    print(
-        paint(RED + ";1", "\x1b[K● listening — press the voice key again (or just stop talking)"),
-        flush=True,
-    )
-    stop = {"flag": False}
-    res = {}
+_EXIT_WORDS = {
+    "voice off",
+    "turn off voice",
+    "voice mode off",
+    "voice mode off please",
+    "stop listening",
+    "exit voice",
+    "exit voice mode",
+    "end voice",
+    "end voice mode",
+}
+_STOP_WORDS = {
+    "stop",
+    "stop it",
+    "stop now",
+    "cancel",
+    "cancel that",
+    "abort",
+    "never mind",
+    "nevermind",
+    "wait",
+    "hold on",
+}
 
-    def worker():
+
+def _phrase(text):
+    return re.sub(r"[^a-z0-9' ]+", "", text.lower()).strip()
+
+
+class _ConfirmBridge:
+    """Carries safe-mode confirm requests from the task thread to the voice loop.
+
+    confirm(name, args) (task thread) queues a request for each destructive
+    call and blocks until the loop answers; the loop polls, prints the prompt
+    and answers via y/n keys or a spoken yes/no while the prompt is pending.
+    A task cancelled while asking declines implicitly.
+    """
+
+    def __init__(self):
+        self.requests = queue.Queue()
+        self.active = None  # (reason, summary, answer-dict, done-event)
+        self.cancel = None  # current task's cancel event, set by start_task
+
+    def confirm(self, name, args):
+        reason = safety.risky(name, args)
+        if reason is None:
+            return True
+        answer = {"value": False}
+        done = threading.Event()
+        self.requests.put((reason, safety.describe(name, args), answer, done))
+        while not done.wait(0.2):
+            if self.cancel is not None and self.cancel.is_set():
+                break
+        return answer["value"]
+
+    def poll(self):
+        """Lift the oldest queued request into `active`; returns it or None."""
+        if self.active is not None:
+            return None
         try:
-            pcm, dur = voice.record_utterance(lead_s=10.0, stop_check=lambda: stop["flag"])
-            res["pcm"], res["dur"] = pcm, dur
-        except Exception as e:
-            res["err"] = str(e)
+            self.active = self.requests.get_nowait()
+        except queue.Empty:
+            return None
+        return self.active
 
-    t = threading.Thread(target=worker, daemon=True)
-    t.start()
+    def answer(self, ok):
+        _reason, _summary, answer, done = self.active
+        answer["value"] = ok
+        done.set()
+        self.active = None
+        say("note", "[allowed]" if ok else "[declined]")
 
-    fd = sys.stdin.fileno()
-    interactive = sys.stdin.isatty()
-    old = None
-    if interactive:
-        old = termios.tcgetattr(fd)
-        tty.setcbreak(fd)
-    t0 = time.monotonic()
-    shown = 0.0
+
+def typed_confirm(name, args):
+    """Blocking y/n gate for typed mode (main thread, canonical stdin)."""
+    reason = safety.risky(name, args)
+    if reason is None:
+        return True
+    say("note", f"[confirm] {reason}: {safety.describe(name, args)} (y/n)")
+    choice = "n"
+    while True:
+        line = sys.stdin.readline()
+        choice = line.strip().lower()[:1]
+        if choice in ("y", "n") or not line:  # EOF declines
+            break
+    allowed = choice == "y"
+    say("note", "[allowed]" if allowed else "[declined]")
+    return allowed
+
+
+def voice_mode(run_prompt, safe=False):
+    """Hands-free voice mode: continuous listening and barge-in, no TTS.
+
+    Tasks run on a worker thread so capture stays live. Barge-in only fires on
+    a CONFIRMED transcript — ambient noise and whisper hallucinations never
+    kill a task (run_task polls the cancel event between turns/tools); the
+    transcript that follows either stops it or starts a new task with the
+    conversation context intact. Holding the stone (anything that rewrites the
+    hold file) captures deterministically while held. `run_prompt(line,
+    cancel=...)` executes one task; replies are printed only.
+
+    safe=True gates destructive calls: the task thread asks, the loop prints
+    "[confirm] …" and a pending prompt is answered with a y/n keypress or a
+    spoken yes/no; any other utterance declines the prompt and runs as a
+    command. Toggling safe mode mid-voice is v1-out-of-scope — use /safe and
+    /yolo in typed mode; voice mode picks the mode up at entry.
+    """
+    session = voice.VoiceSession()
+    bridge = _ConfirmBridge() if safe else None
+
+    worker = None
+    cancel = None
+    pending = []
+    last_barge = 0.0
+    holding = False
+
+    def running():
+        return worker is not None and worker.is_alive()
+
+    def start_task(text):
+        nonlocal worker, cancel
+        event = threading.Event()
+        cancel = event
+        if bridge is not None:
+            bridge.cancel = event
+
+        def target():
+            try:
+                if bridge is not None:
+                    run_prompt(text, cancel=event, confirm=bridge.confirm)
+                else:
+                    run_prompt(text, cancel=event)
+            except Exception as e:  # never kill the voice loop on a task failure
+                say("error", f"task failed: {e}")
+
+        worker = threading.Thread(target=target, name="tsuro-task", daemon=True)
+        worker.start()
+
+    say("note", "voice on — talk naturally; say 'voice off' or Ctrl-C to exit")
+    fd, old_term = _enter_cbreak()
+    keybuf = b""
     try:
-        while t.is_alive():
+        session.start()
+        while True:
+            # Global hotkey and in-terminal keys toggle voice mode off.
             if voice.consume_trigger():
-                stop["flag"] = True
-            if interactive:
-                r, _, _ = select.select([sys.stdin], [], [], 0.1)
+                break
+            sig = voice.consume_hold()
+            if sig == "start":
+                session.hold(True)
+                holding = True
+            elif sig == "stop":
+                session.hold(False)
+                holding = False
+            data = b""
+            if fd is not None:
+                try:
+                    r, _, _ = select.select([sys.stdin], [], [], 0)
+                except (OSError, ValueError):
+                    r = []
                 if r:
-                    data = os.read(fd, 64)
-                    if _is_voice_key(data) or data in (b"\r", b"\n") or data == b"\x03":
-                        stop["flag"] = True
-            elapsed = time.monotonic() - t0
-            if elapsed - shown >= 0.5:
-                shown = elapsed
-                sys.stdout.write(f"\r\x1b[K● listening {elapsed:4.1f}s")
-                sys.stdout.flush()
-    except KeyboardInterrupt:
-        stop["flag"] = True
-    finally:
-        if old is not None:
-            termios.tcsetattr(fd, termios.TCSADRAIN, old)
-        t.join(timeout=15)
+                    try:
+                        data = os.read(fd, 64)
+                    except OSError:
+                        data = b""
+                    exit_key, keybuf = _scan_control_keys(keybuf, data)
+                    if exit_key:
+                        break
 
-    if "err" in res:
-        say("error", f"recording failed: {res['err']}")
-        return
-    pcm, dur = res.get("pcm"), res.get("dur", 0.0)
-    print(paint(DIM, f"\x1b[K○ stopped — " + (f"{dur}s captured" if pcm else "nothing heard")), flush=True)
-    if not pcm:
-        return
-    try:
-        text = voice.transcribe(pcm)
-    except Exception as e:
-        say("error", f"transcription failed: {e}")
-        return
-    if not text:
-        say("note", "(nothing understood)")
-        return
-    print(paint(BOLD, "you: ") + text, flush=True)
-    run_prompt(text)
+            if bridge is not None:
+                request = bridge.poll()
+                if request is not None:
+                    say(
+                        "note",
+                        f"[confirm] {request[0]}: {request[1]} — press y/n, or say yes/no",
+                    )
+                if bridge.active is not None:
+                    for byte in data:
+                        if byte in (0x79, 0x59):  # y / Y
+                            bridge.answer(True)
+                            break
+                        if byte in (0x6E, 0x4E):  # n / N
+                            bridge.answer(False)
+                            break
+
+            try:
+                event, payload = session.events.get(timeout=0.05)
+            except queue.Empty:
+                event, payload = None, None
+
+            if event == "transcript":
+                text, _seconds = payload
+                you_line(text)
+                norm = _phrase(text)
+                if bridge is not None and bridge.active is not None:
+                    if norm in safety.YES:
+                        bridge.answer(True)
+                        continue
+                    if norm in safety.NO:
+                        bridge.answer(False)
+                        if norm not in _STOP_WORDS:
+                            continue
+                        # "stop"/"cancel" during a prompt also halt the task —
+                        # falling through to the stop-word handling below.
+                    else:
+                        say("note", "[declined by new command]")
+                        bridge.answer(False)
+                if norm in _EXIT_WORDS:
+                    break
+                if norm in _STOP_WORDS:
+                    had_task = (
+                        running()
+                        or (cancel is not None and cancel.is_set())
+                        or (time.monotonic() - last_barge < 8.0)
+                    )
+                    if had_task:
+                        pending.clear()
+                        if cancel is not None:
+                            cancel.set()
+                        if not running():
+                            say("note", "stopped")
+                        last_barge = 0.0
+                    else:
+                        say("note", "nothing is running — say 'voice off' to exit voice mode")
+                    continue
+                last_barge = 0.0
+                if running():
+                    if cancel is not None and not cancel.is_set():
+                        cancel.set()
+                    pending.append(text)
+                    last_barge = time.monotonic()
+                else:
+                    if worker is not None:
+                        worker.join(timeout=0)
+                        worker = cancel = None
+                    start_task(text)
+            elif event == "noise":
+                # Hallucinated/low-confidence transcript: never cancels or starts.
+                say("note", f"(ignored: {payload[0]!r})")
+            elif event == "empty":
+                say("note", "(didn't catch that)")
+            elif event == "error":
+                say("error", payload)
+            elif event == "stopped":
+                say("note", "voice listener stopped")
+                break
+
+            # Reap a finished task; run whatever the user said during barge-in.
+            if worker is not None and not worker.is_alive():
+                worker.join(timeout=0)
+                worker = None
+                cancel = None
+                if bridge is not None:
+                    bridge.cancel = None
+                    if bridge.active is not None:  # task ended with a prompt pending
+                        bridge.active = None
+                        say("note", "[declined]")
+                if pending:
+                    start_task(pending.pop(0))
+
+            if bridge is not None and bridge.active is not None:
+                status("◆ needs you — y/n")
+            elif holding:
+                status("◉ push-to-talk…")
+            elif session.hearing:
+                status(f"◉ hearing you… {session.hearing_seconds:.1f}s")
+            elif session.transcribing:
+                status("… transcribing")
+            elif running():
+                status("● listening · working…  (talk to interrupt)")
+            else:
+                status("● listening")
+
+    except KeyboardInterrupt:
+        pass
+    finally:
+        session.stop()
+        if worker is not None and worker.is_alive():
+            if cancel is not None:
+                cancel.set()
+            say("note", "stopping task…")
+            while worker.is_alive():
+                try:
+                    worker.join(timeout=0.1)
+                except KeyboardInterrupt:
+                    continue
+        _restore_term(fd, old_term)
+        with _IO_LOCK:
+            _draw_status_locked(None)
+        say("note", "voice off")
 
 
 def main():
@@ -222,7 +521,7 @@ def main():
     names = ", ".join(t["function"]["name"] for t in toolset)
     print(
         paint(BOLD, f"tsuro · {client.model}")
-        + paint(DIM, f" · tools: {names} · /help · Ctrl-C quits"),
+        + paint(DIM, f" · tools: {names} · /help /safe /yolo · Ctrl-C quits"),
         flush=True,
     )
 
@@ -230,9 +529,12 @@ def main():
     transcript_path = runs_dir() / f"tui-{session}.jsonl"
     fh = open_transcript(transcript_path)
 
+    log_lock = threading.Lock()
+
     def log(record):
-        fh.write(json.dumps(record, ensure_ascii=False) + "\n")
-        fh.flush()
+        with log_lock:
+            fh.write(json.dumps(record, ensure_ascii=False) + "\n")
+            fh.flush()
 
     log(
         {
@@ -245,14 +547,19 @@ def main():
 
     vok, vwhy = voice.available()
     print(
-        paint(DIM, f"voice: {'ready — ' + vwhy if vok else vwhy} · push to talk: Alt+V, F9, or the global Ctrl+Alt+V"),
+        paint(
+            DIM,
+            f"voice: {'ready — ' + vwhy if vok else vwhy} · "
+            "/voice or Alt+V/F9/Ctrl+Alt+V toggles voice mode",
+        ),
         flush=True,
     )
 
     messages = [{"role": "system", "content": SYSTEM}]
+    safe = False
     last_task = [None]
 
-    def run_prompt(line):
+    def run_prompt(line, cancel=None, confirm=None):
         stats = {"actions": 0}
 
         def counted_say(kind, text):
@@ -260,48 +567,30 @@ def main():
                 stats["actions"] += 1
             say(kind, text)
 
+        last_task[0] = line
         messages.append({"role": "user", "content": line})
         log({"event": "task", "prompt": line})
         t0 = time.monotonic()
         try:
-            run_task(client, messages, toolset, log, counted_say)
+            run_task(client, messages, toolset, log, counted_say, cancel=cancel, confirm=confirm)
         except llm.ApiError as e:
             say("error", str(e))
         except KeyboardInterrupt:
             _patch_dangling_tool_calls(messages)
             say("note", "[aborted] forced")
-        print(
-            paint(DIM, f"  done in {time.monotonic() - t0:.1f}s · {stats['actions']} actions"),
-            flush=True,
+        except Exception as e:  # keep the TUI/voice loop alive on a task bug
+            say("error", f"task failed: {e}")
+        stopped = cancel is not None and cancel.is_set()
+        dim_line(
+            f"  {'stopped' if stopped else 'done'} in {time.monotonic() - t0:.1f}s · "
+            f"{stats['actions']} actions"
         )
 
-    def voice_loop():
-        say("note", "voice on — speak after each [rec]; say 'voice off' or Ctrl-C to stop")
-        while True:
-            try:
-                pcm, dur = voice.record_utterance()
-            except KeyboardInterrupt:
-                say("note", "voice off")
-                return
-            except Exception as e:
-                say("error", f"recording failed: {e}")
-                return
-            if pcm is None:
-                continue
-            say("action", f"transcribing {dur}s of speech")
-            try:
-                text = voice.transcribe(pcm)
-            except Exception as e:
-                say("error", f"transcription failed: {e}")
-                return
-            if not text:
-                say("note", "(nothing understood)")
-                continue
-            print(paint(BOLD, "you: ") + text, flush=True)
-            if text.lower().strip(" .!?,") in ("exit voice", "voice off", "stop listening"):
-                say("note", "voice off")
-                return
-            run_prompt(text)
+    if "--voice" in sys.argv[1:]:
+        if vok:
+            voice_mode(run_prompt, safe)
+        else:
+            say("error", f"voice unavailable: {vwhy}")
 
     while True:
         line, act = prompt_line(paint(CYAN, "tsuro › "))
@@ -309,7 +598,7 @@ def main():
             break
         if act == "voice":
             if vok:
-                voice_once(run_prompt)
+                voice_mode(run_prompt, safe)
             else:
                 say("error", f"voice unavailable: {vwhy}")
             continue
@@ -328,33 +617,49 @@ def main():
             elif cmd == "/tools":
                 say("note", f"tools: {names}")
             elif cmd == "/model":
-                say("note", f"model: {client.model} · override with TSURO_MODEL")
+                arg = line.split(None, 1)[1].strip().lower() if len(line.split()) > 1 else ""
+                name = llm.MODELS.get(arg, arg or None)
+                if name:
+                    client.set_model(name)
+                    toolset = tools.build_toolset(client)
+                    names = ", ".join(t["function"]["name"] for t in toolset)
+                    say("note", f"model: {name} · tools: {names}")
+                else:
+                    say("note", f"model: {client.model} · /model luna | /model ds "
+                                f"· TSURO_MODEL overrides at launch")
             elif cmd == "/transcript":
                 say("note", f"transcript: {transcript_path}")
+            elif cmd == "/safe":
+                safe = True
+                say("note", "safe mode on — destructive actions ask first (y/n)")
+            elif cmd == "/yolo":
+                safe = False
+                say("note", "yolo mode — no confirmation gates")
             elif cmd == "/redo":
                 if last_task[0]:
                     say("note", f"redoing: {last_task[0]}")
-                    run_prompt(last_task[0])
+                    run_prompt(last_task[0], confirm=typed_confirm if safe else None)
                 else:
                     say("note", "nothing to redo yet")
             elif cmd == "/voice":
                 if vok:
-                    voice_loop()
+                    voice_mode(run_prompt, safe)
                 else:
                     say("error", f"voice unavailable: {vwhy}")
             elif cmd == "/help":
                 say(
                     "note",
-                    "/tools /model /voice /redo /transcript /clear /exit — "
-                    "Alt+V, F9 or global Ctrl+Alt+V = push to talk; "
-                    "Ctrl-C or Ctrl-D quits; Ctrl-C aborts a running task",
+                    "/tools /model [luna|ds] /safe /yolo /voice /redo /transcript /clear /exit — "
+                    "/safe gates destructive actions with a y/n prompt, /yolo turns "
+                    "the gates off; voice mode (/voice, Alt+V, F9, global Ctrl+Alt+V): "
+                    "talk to act, talk again to interrupt, 'voice off' or Ctrl-C exits; "
+                    "Ctrl-C or Ctrl-D at the prompt quits; Ctrl-C aborts a running task",
                 )
             else:
                 say("note", f"unknown command {cmd} — try /help")
             continue
 
-        last_task[0] = line
-        run_prompt(line)
+        run_prompt(line, confirm=typed_confirm if safe else None)
 
     log({"event": "session_end", "messages": len(messages)})
     fh.close()
