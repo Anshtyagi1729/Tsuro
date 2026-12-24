@@ -7,8 +7,10 @@ Ctrl-C at the prompt (or Ctrl-D, or /exit) quits; Ctrl-C during a task aborts
 the task and your conversation context survives.
 Voice mode (/voice, Alt+V, F9, or the global Ctrl+Alt+V) listens hands-free:
 speak to act, talk again while it works to interrupt and redirect, say
-"voice off" or press Ctrl-C to leave voice mode. It only listens — replies
-are printed, never spoken.
+"voice off" or press Ctrl-C to leave voice mode. Leaving voice mode never
+cancels a running task — it waits for it to finish; Ctrl-C while waiting
+cancels the task, and a second Ctrl-C detaches from it. It only listens —
+replies are printed, never spoken.
 """
 
 import json
@@ -260,6 +262,8 @@ class _ConfirmBridge:
         self.requests = queue.Queue()
         self.active = None  # (reason, summary, answer-dict, done-event)
         self.cancel = None  # current task's cancel event, set by start_task
+        self._closed = False
+        self._lock = threading.Lock()
 
     def confirm(self, name, args):
         reason = safety.risky(name, args)
@@ -267,11 +271,33 @@ class _ConfirmBridge:
             return True
         answer = {"value": False}
         done = threading.Event()
-        self.requests.put((reason, safety.describe(name, args), answer, done))
+        with self._lock:
+            if self._closed:
+                return False
+            self.requests.put((reason, safety.describe(name, args), answer, done))
         while not done.wait(0.2):
             if self.cancel is not None and self.cancel.is_set():
                 break
         return answer["value"]
+
+    def close(self):
+        """Decline active/queued prompts and refuse future ones (voice exit).
+
+        Called once the voice loop stops listening: any task still finishing
+        must never block forever on a confirmation nobody can answer.
+        """
+        with self._lock:
+            self._closed = True
+            pending = [self.active] if self.active is not None else []
+            self.active = None
+            while True:
+                try:
+                    pending.append(self.requests.get_nowait())
+                except queue.Empty:
+                    break
+            for _reason, _summary, answer, done in pending:
+                answer["value"] = False
+                done.set()
 
     def poll(self):
         """Lift the oldest queued request into `active`; returns it or None."""
@@ -315,9 +341,13 @@ def voice_mode(run_prompt, safe=False):
     a CONFIRMED transcript — ambient noise and whisper hallucinations never
     kill a task (run_task polls the cancel event between turns/tools); the
     transcript that follows either stops it or starts a new task with the
-    conversation context intact. Holding the stone (anything that rewrites the
-    hold file) captures deterministically while held. `run_prompt(line,
-    cancel=...)` executes one task; replies are printed only.
+    conversation context intact. Exiting voice mode does NOT cancel a running
+    task: the loop stops listening and waits for it to finish, with safe-mode
+    prompts declined so it cannot hang; Ctrl-C while waiting cancels the task
+    and a second Ctrl-C detaches (leaves it running in the background). Holding
+    the stone (anything that rewrites the hold file) captures deterministically
+    while held. `run_prompt(line, cancel=...)` executes one task; replies are
+    printed only.
 
     safe=True gates destructive calls: the task thread asks, the loop prints
     "[confirm] …" and a pending prompt is answered with a y/n keypress or a
@@ -356,7 +386,7 @@ def voice_mode(run_prompt, safe=False):
         worker = threading.Thread(target=target, name="tsuro-task", daemon=True)
         worker.start()
 
-    say("note", "voice on — talk naturally; say 'voice off' or Ctrl-C to exit")
+    say("note", "voice on — talk naturally; say 'voice off' or Ctrl-C to exit (running task keeps going)")
     fd, old_term = _enter_cbreak()
     keybuf = b""
     try:
@@ -496,18 +526,26 @@ def voice_mode(run_prompt, safe=False):
     finally:
         session.stop()
         if worker is not None and worker.is_alive():
-            if cancel is not None:
-                cancel.set()
-            say("note", "stopping task…")
+            if bridge is not None:
+                bridge.close()
+            say("note", "voice off — finishing task (Ctrl-C cancels, again detaches)")
+            cancel_sent = False
             while worker.is_alive():
                 try:
                     worker.join(timeout=0.1)
                 except KeyboardInterrupt:
-                    continue
+                    if cancel_sent:
+                        say("note", "detached — task still running")
+                        break
+                    cancel_sent = True
+                    if cancel is not None:
+                        cancel.set()
+                    say("note", "cancelling task… (Ctrl-C again detaches)")
         _restore_term(fd, old_term)
         with _IO_LOCK:
             _draw_status_locked(None)
-        say("note", "voice off")
+        if worker is None or not worker.is_alive():
+            say("note", "voice off")
 
 
 def main():
@@ -652,8 +690,10 @@ def main():
                     "/tools /model [luna|ds] /safe /yolo /voice /redo /transcript /clear /exit — "
                     "/safe gates destructive actions with a y/n prompt, /yolo turns "
                     "the gates off; voice mode (/voice, Alt+V, F9, global Ctrl+Alt+V): "
-                    "talk to act, talk again to interrupt, 'voice off' or Ctrl-C exits; "
-                    "Ctrl-C or Ctrl-D at the prompt quits; Ctrl-C aborts a running task",
+                    "talk to act, talk again to interrupt, 'voice off' or Ctrl-C exits "
+                    "without cancelling a running task (Ctrl-C while waiting cancels it, "
+                    "again detaches); Ctrl-C or Ctrl-D at the prompt quits; "
+                    "Ctrl-C aborts a running task",
                 )
             else:
                 say("note", f"unknown command {cmd} — try /help")

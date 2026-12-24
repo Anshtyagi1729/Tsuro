@@ -566,6 +566,9 @@ class VoiceModeTuiTest(unittest.TestCase):
         noise_ack = threading.Event()  # set when the loop prints the ignored-noise note
         noise_state = {}
         second_started = threading.Event()
+        finishing = threading.Event()   # loop is in finally, waiting for the task
+        release_second = threading.Event()
+        exit_cancel_state = {}
         lock = threading.Lock()
 
         def run_prompt(text, cancel=None):
@@ -582,7 +585,9 @@ class VoiceModeTuiTest(unittest.TestCase):
                 return
             if text == "second task":
                 second_started.set()
-                cancel.wait(timeout=5)
+                exit_cancel_state["cancel"] = cancel
+                # Waiting for the voice loop to exit; exiting must not cancel.
+                release_second.wait(timeout=5)
                 return
 
         hold_seq = iter(["start", "stop"])
@@ -595,6 +600,8 @@ class VoiceModeTuiTest(unittest.TestCase):
         def ack_say(kind, text):
             if "ignored" in text:
                 noise_ack.set()
+            if "finishing task" in text:
+                finishing.set()
             return real_say(kind, text)
 
         def produce():
@@ -609,6 +616,11 @@ class VoiceModeTuiTest(unittest.TestCase):
             session.events.put(("transcript", ("second task", 1.0)))
             second_started.wait(timeout=5)
             session.events.put(("transcript", ("voice off", 0.5)))
+            # Loop is now waiting in finally for the running task; it must
+            # not have set the task's cancel event.
+            finishing.wait(timeout=5)
+            exit_cancel_state["cancelled"] = exit_cancel_state["cancel"].is_set()
+            release_second.set()
 
         with mock.patch.object(agent_tui.voice, "VoiceSession", return_value=session), \
              mock.patch.object(agent_tui.voice, "consume_trigger", return_value=False), \
@@ -625,6 +637,8 @@ class VoiceModeTuiTest(unittest.TestCase):
         self.assertEqual(calls, ["first task", "second task"])
         self.assertFalse(noise_state["cancelled_by_noise"])
         self.assertTrue(second_started.is_set())
+        self.assertTrue(finishing.is_set())
+        self.assertFalse(exit_cancel_state["cancelled"])
         self.assertTrue(session.started)
         self.assertTrue(session.stopped)
         # The hold file delivered start then stop; session.hold saw both.
@@ -633,6 +647,29 @@ class VoiceModeTuiTest(unittest.TestCase):
         self.assertIn("(ignored: 'blah')", out)
         self.assertIn("you: second task", out)
         self.assertIn("voice off", out)
+
+    def test_bridge_close_declines_active_and_future_prompts(self):
+        bridge = agent_tui._ConfirmBridge()
+        results = []
+
+        def ask():
+            results.append(bridge.confirm("see", {"action": "drag"}))
+
+        first = threading.Thread(target=ask, daemon=True)
+        first.start()
+        deadline = time.time() + 2
+        while bridge.requests.empty() and time.time() < deadline:
+            time.sleep(0.01)
+        self.assertIsNotNone(bridge.poll())  # first request is now active
+        second = threading.Thread(target=ask, daemon=True)
+        second.start()
+        while bridge.requests.empty() and time.time() < deadline:
+            time.sleep(0.01)
+        bridge.close()
+        first.join(timeout=2)
+        second.join(timeout=2)
+        self.assertEqual(results, [False, False])
+        self.assertFalse(bridge.confirm("see", {"action": "drag"}))
 
     def test_exit_phrase_runs_nothing(self):
         session = FakeSession()
