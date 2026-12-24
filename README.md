@@ -29,7 +29,9 @@ pixels only as a last resort, which makes it faster and cheaper per task:
    window's interactive elements as `@eN` refs, click/type act on refs.
 5. **see** - screenshot through the xdg portal plus vision, with a per-task
    screenshot budget (5), unchanged-image detection, and history pruning so
-   only the newest image stays in context.
+   only the newest image stays in context. Input: click, drag
+   (press-move-release for drawing and rubber-band-select), type, and key
+   combos, mapped from image pixels through a true EV_ABS uinput pointer.
 
 The Rust CLI (`src/`) implements tiers 3-5 plus uinput typing/clicking over
 ydotool. Contract: exactly one line of JSON on stdout, exit code mirrors ok.

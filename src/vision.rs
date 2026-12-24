@@ -299,6 +299,25 @@ pub fn click_xy(x: i32, y: i32) -> Result<Json, ToolError> {
     crate::input::click_abs(lx, ly, meta.as_ref())
 }
 
+/// Drag from image pixel (x1,y1) to (x2,y2) in the latest screenshot: map to
+/// logical screen coordinates, then press-move-release with the absolute
+/// pointer. This is how the agent draws or rubber-band-selects on canvas.
+pub fn drag_xy(x1: i32, y1: i32, x2: i32, y2: i32) -> Result<Json, ToolError> {
+    if x1 < 0 || y1 < 0 || x2 < 0 || y2 < 0 {
+        return Err(ToolError::new("bad_request", "coordinates must be non-negative"));
+    }
+    let meta = last_shot_meta();
+    let (lx1, ly1, lx2, ly2) = match meta.as_ref() {
+        Some(m) => {
+            let (a, b) = map_image_to_logical(x1, y1, m);
+            let (c, d) = map_image_to_logical(x2, y2, m);
+            (a, b, c, d)
+        }
+        None => (x1, y1, x2, y2),
+    };
+    crate::input::drag_abs(lx1, ly1, lx2, ly2, meta.as_ref())
+}
+
 /// Which window has focus right now (echoed after input so the model knows
 /// where its keystrokes landed).
 pub(crate) fn active_window_note() -> Option<Json> {

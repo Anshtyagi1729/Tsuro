@@ -32,6 +32,8 @@ Rules:
 - Window titles and URLs are ground truth. Verify page state by title/url, not screenshots.
 - Screenshots are expensive: at most one per action, never two in a row, and at most 5 per task. If a screenshot comes back unchanged, do not screenshot again.
 - click-xy takes x,y as pixel coordinates in the image you just saw; pass them exactly as they appear. Click a field before typing if it may not be focused. type types text; press sends a key combo like "ctrl+l", "Return", "m".
+- drag presses at x1,y1, moves, and releases at x2,y2 (same image-pixel convention). It is the only way to draw or rubber-band-select on a canvas: pick the shape tool with click-xy first, then drag across the canvas. Never try to build drags out of ydotool commands in bash — see drag is the primitive.
+- Input lands on whatever window has focus. Every input result echoes the active window: if it is not the app you are driving, re-focus it with windows focus and retry; never send type/press while the terminal has focus.
 - If a browser click does not change the page, switch to eval or keyboard navigation instead of re-clicking.
 - To open several browser WINDOWS (e.g. for a tiling grid), run one `google-chrome --new-window <url>` per window with `sleep 0.4` between them, then tile with windows (action tile, match, count). For tabs, use browser open with new_tab=true.
 - Read every result. If nothing changed, change strategy; never repeat a failing action. If two bash calls have not produced a working path, stop and tell the user what is missing.

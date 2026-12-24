@@ -202,6 +202,80 @@ pub fn click_abs(lx: i32, ly: i32, meta: Option<&ShotMeta>) -> Result<Json, Tool
     }))
 }
 
+/// Drag: press at (x1,y1), interpolate moves, release at (x2,y2) — how a
+/// human draws or rubber-band-selects. Falls back to ydotool when /dev/uinput
+/// is not usable (ydotool click 0x40 = left down, 0x80 = left up).
+pub fn drag_abs(
+    x1: i32, y1: i32, x2: i32, y2: i32, meta: Option<&ShotMeta>,
+) -> Result<Json, ToolError> {
+    let (logical_w, logical_h) = match meta {
+        Some(m) => (m.logical_w as i32, m.logical_h as i32),
+        None => (1920, 1080),
+    };
+    let (x1, y1) = (
+        x1.clamp(0, logical_w - 1),
+        y1.clamp(0, logical_h - 1),
+    );
+    let (x2, y2) = (
+        x2.clamp(0, logical_w - 1),
+        y2.clamp(0, logical_h - 1),
+    );
+
+    let mut f = match create_pointer(logical_w as u32, logical_h as u32) {
+        Ok(f) => f,
+        Err(_) => return drag_ydotool(x1, y1, x2, y2),
+    };
+    // mutter/libinput need a moment to recognize a freshly created device
+    sleep(Duration::from_millis(300));
+    emit(
+        &mut f,
+        &[
+            InputEvent::new(EV_ABS, ABS_X, x1),
+            InputEvent::new(EV_ABS, ABS_Y, y1),
+            InputEvent::new(0, SYN_REPORT, 0),
+        ],
+    )?;
+    sleep(Duration::from_millis(40));
+    // left button down
+    emit(
+        &mut f,
+        &[InputEvent::new(EV_KEY, BTN_LEFT, 1), InputEvent::new(0, SYN_REPORT, 0)],
+    )?;
+    sleep(Duration::from_millis(30));
+    // Interpolated move: enough steps that canvas apps register a stroke,
+    // not a teleport. ~8 ms per step keeps a full drag under ~0.6 s.
+    let steps = ((x2 - x1).abs().max((y2 - y1).abs()) / 20).clamp(8, 64) as usize;
+    for i in 1..=steps {
+        let t = i as f64 / steps as f64;
+        let x = x1 + ((x2 - x1) as f64 * t).round() as i32;
+        let y = y1 + ((y2 - y1) as f64 * t).round() as i32;
+        emit(
+            &mut f,
+            &[
+                InputEvent::new(EV_ABS, ABS_X, x),
+                InputEvent::new(EV_ABS, ABS_Y, y),
+                InputEvent::new(0, SYN_REPORT, 0),
+            ],
+        )?;
+        sleep(Duration::from_millis(8));
+    }
+    sleep(Duration::from_millis(30));
+    // left button up
+    emit(
+        &mut f,
+        &[InputEvent::new(EV_KEY, BTN_LEFT, 0), InputEvent::new(0, SYN_REPORT, 0)],
+    )?;
+    sleep(Duration::from_millis(50));
+    let fd = f.as_raw_fd();
+    unsafe {
+        libc::ioctl(fd, UI_DEV_DESTROY, 0u64 as libc::c_ulong);
+    }
+    Ok(json!({
+        "dragged": { "from": { "x": x1, "y": y1 }, "to": { "x": x2, "y": y2 } },
+        "device": "uinput-abs",
+    }))
+}
+
 fn run_ydotool(args: &[&str]) -> Result<(), ToolError> {
     let status = std::process::Command::new("ydotool")
         .args(args)
@@ -223,6 +297,20 @@ fn click_ydotool(lx: i32, ly: i32) -> Result<Json, ToolError> {
     sleep(Duration::from_millis(40));
     run_ydotool(&["click", "0xC0"])?;
     Ok(json!({ "clicked": { "x": lx, "y": ly }, "device": "ydotool-fallback" }))
+}
+
+fn drag_ydotool(x1: i32, y1: i32, x2: i32, y2: i32) -> Result<Json, ToolError> {
+    let (a, b, c, d) = (x1.to_string(), y1.to_string(), x2.to_string(), y2.to_string());
+    run_ydotool(&["mousemove", "--absolute", "-x", &a, "-y", &b])?;
+    sleep(Duration::from_millis(40));
+    run_ydotool(&["click", "0x40"])?; // left down
+    run_ydotool(&["mousemove", "--absolute", "-x", &c, "-y", &d])?;
+    sleep(Duration::from_millis(40));
+    run_ydotool(&["click", "0x80"])?; // left up
+    Ok(json!({
+        "dragged": { "from": { "x": x1, "y": y1 }, "to": { "x": x2, "y": y2 } },
+        "device": "ydotool-fallback",
+    }))
 }
 
 #[cfg(test)]

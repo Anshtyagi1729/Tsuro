@@ -95,6 +95,8 @@ def risky(name, args):
         return _bash_reason(argv) if argv else None
     if name == "see" and args.get("action") == "click-xy":
         return "click on screen (acts blindly on pixels)"
+    if name == "see" and args.get("action") == "drag":
+        return "drag on screen (acts blindly on pixels)"
     if name == "windows" and args.get("action") == "close":
         return "closing a window (may lose unsaved work)"
     return None
@@ -107,6 +109,10 @@ def describe(name, args):
         return _cap(str(args.get("command", "")))
     if name == "see" and args.get("action") == "click-xy":
         return f"click at ({args.get('x')}, {args.get('y')})"
+    if name == "see" and args.get("action") == "drag":
+        return (
+            f"drag ({args.get('x1')}, {args.get('y1')}) to ({args.get('x2')}, {args.get('y2')})"
+        )
     if name == "windows" and args.get("action") == "close":
         return f"close window {args.get('id') or args.get('match')}"
     return _cap(f"{name} {args}")

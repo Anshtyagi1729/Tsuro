@@ -206,11 +206,16 @@ def run_see(args):
         }
     if action == "click-xy":
         return run_os("click-xy", str(_need(args, "x")), str(_need(args, "y")))
+    if action == "drag":
+        return run_os(
+            "drag",
+            *(str(_need(args, k)) for k in ("x1", "y1", "x2", "y2")),
+        )
     if action == "type":
         return run_os("type", str(_need(args, "text")))
     if action == "press":
         return run_os("key", str(_need(args, "keys")))
-    return _err("bad_request", f"unknown see action: {action!r}", "use screenshot|click-xy|type|press")
+    return _err("bad_request", f"unknown see action: {action!r}", "use screenshot|click-xy|drag|type|press")
 
 
 def _can_click():
@@ -225,7 +230,7 @@ def _can_click():
 
 
 def see_schema(can_click):
-    actions = ["screenshot", "click-xy", "type", "press"] if can_click else ["screenshot"]
+    actions = ["screenshot", "click-xy", "drag", "type", "press"] if can_click else ["screenshot"]
     note = (
         ""
         if can_click
@@ -237,15 +242,21 @@ def see_schema(can_click):
             "name": "see",
             "description": "Look at the screen and act on it. screenshot captures the whole screen and "
             "attaches the image. click-xy clicks at x,y given as pixel coordinates in the latest "
-            "screenshot image (tsuro maps them to the screen). type types text into the focused "
-            "control. press sends a key combo like 'ctrl+l', 'Return', 'Tab'. Click a field first "
-            "if it is not focused. Use see only when bash/windows cannot reveal or do it." + note,
+            "screenshot image (tsuro maps them to the screen). drag presses at x1,y1, moves, and "
+            "releases at x2,y2 — draw a stroke or rubber-band-select in canvas apps (pick the shape "
+            "tool with click-xy first). type types text into the focused control. press sends a key "
+            "combo like 'ctrl+l', 'Return', 'Tab'. Click a field first if it is not focused. Use see "
+            "only when bash/windows cannot reveal or do it." + note,
             "parameters": {
                 "type": "object",
                 "properties": {
                     "action": {"type": "string", "enum": actions},
                     "x": {"type": "integer", "description": "click-xy: pixel x in the latest screenshot"},
                     "y": {"type": "integer", "description": "click-xy: pixel y in the latest screenshot"},
+                    "x1": {"type": "integer", "description": "drag: start pixel x in the latest screenshot"},
+                    "y1": {"type": "integer", "description": "drag: start pixel y in the latest screenshot"},
+                    "x2": {"type": "integer", "description": "drag: end pixel x in the latest screenshot"},
+                    "y2": {"type": "integer", "description": "drag: end pixel y in the latest screenshot"},
                     "text": {"type": "string", "description": "type: literal text to type"},
                     "keys": {"type": "string", "description": "press: key combo like ctrl+l or Return"},
                 },

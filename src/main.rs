@@ -73,6 +73,8 @@ enum Cmd {
     Shot,
     /// Click at pixel coords from the latest screenshot (mapped to screen)
     ClickXy { x: i32, y: i32 },
+    /// Press at (x1,y1), move, release at (x2,y2) — draw/select on canvas
+    Drag { x1: i32, y1: i32, x2: i32, y2: i32 },
     /// Type literal text into the focused control
     #[command(name = "type")]
     Type { text: String },
@@ -102,6 +104,7 @@ fn main() {
         Cmd::Wait { pattern, count, timeout_ms } => wm::wait(&pattern, count, timeout_ms),
         Cmd::Shot => vision::shot(),
         Cmd::ClickXy { x, y } => vision::click_xy(x, y),
+        Cmd::Drag { x1, y1, x2, y2 } => vision::drag_xy(x1, y1, x2, y2),
         Cmd::Type { text } => vision::type_text(&text),
         Cmd::Key { keys } => vision::press_keys(&keys),
         Cmd::Uicheck => a11y::check(),
