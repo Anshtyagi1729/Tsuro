@@ -8,5 +8,4 @@ __pycache__/
 .pytest_cache/
 
 # generated eval artifacts
-eval/results.md
 eval/results.png
