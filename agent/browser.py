@@ -966,6 +966,19 @@ def _launch(args):
         )
         Path(profile).mkdir(parents=True, exist_ok=True)
         cmd += [f"--user-data-dir={profile}", "--no-first-run", "--no-default-browser-check"]
+    else:  # zen / firefox
+        # A second invocation with the default profile delegates to the
+        # already-running instance and exits — nothing ever listens on the
+        # port ("launcher exited 0"). A dedicated profile + --new-instance
+        # starts a real second instance alongside the user's daily browser
+        # (TSURO_ZEN_PROFILE / TSURO_FIREFOX_PROFILE override).
+        env_key = f"TSURO_{kind.upper()}_PROFILE"
+        profile = os.environ.get(
+            env_key,
+            str(Path(os.environ.get("XDG_DATA_HOME", str(Path.home() / ".local" / "share"))) / "tsuro" / f"{kind}-profile"),
+        )
+        Path(profile).mkdir(parents=True, exist_ok=True)
+        cmd += ["--profile", profile, "--new-instance", "--no-remote"]
     proc = subprocess.Popen(
         cmd + [url or "about:blank"],
         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -979,8 +992,9 @@ def _launch(args):
                 "browser_debug_unavailable",
                 f"launched {kind} but nothing listens on 127.0.0.1:{port}"
                 + (f" (launcher exited {code})" if code is not None else ""),
-                "an existing browser without --remote-debugging-port may be running; "
-                "close it and retry, or fall back to see",
+                "tsuro launches its own profile, so your daily browser should not "
+                "interfere; check the binary launches at all (run it manually), "
+                "or fall back to see",
             )
         time.sleep(0.15)
 

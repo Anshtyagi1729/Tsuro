@@ -26,7 +26,7 @@ Preference order: 1. bash (launch apps/URLs, files, gsettings, system CLIs) 2. b
 
 Rules:
 - Use the cheapest tier. Run read-only discovery commands (command -v, ls, --help) in the foreground; background=true is only for GUI apps.
-- For browser tasks use browser first: launch with the URL (or open if already attached), snapshot for page text + @eN refs, then click/type/eval. Only fall back to see for visual layout, captchas, video/canvas, or sites that reject synthetic clicks. If launch reports browser_debug_unavailable, an existing browser is running without debugging: close it and retry, or use see.
+- For browser tasks use browser first: launch with the URL (or open if already attached), snapshot for page text + @eN refs, then click/type/eval. Only fall back to see for visual layout, captchas, video/canvas, or sites that reject synthetic clicks. If launch reports browser_debug_unavailable, fall back to see for this task.
 - Non-browser app windows: call ui tree first and act on @eN refs. After launching a GUI app: windows wait, then ui tree with that win_id. Only use see when ui reports sparse:true or the element you need is not in the tree.
 - After launching a GUI app, call windows wait once: its result already contains the active window and the list; do not list again. (browser launch/open already attach.)
 - Window titles and URLs are ground truth. Verify page state by title/url, not screenshots.
